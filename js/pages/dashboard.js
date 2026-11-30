@@ -64,8 +64,8 @@ export default {
         <div class="card kpi click" data-go="#/inventory" title="재고관리로 이동"><div class="label">총 재고 수량</div><div class="value num">${fmtNumber(totalStock())}</div><div class="sub">일반재고, 전체 창고 합계</div></div>
         <div class="card kpi click" data-go="#/products" title="제품관리로 이동"><div class="label">전체 제품 수</div><div class="value num">${fmtNumber(activeProducts.length)}</div><div class="sub">사용 중 · 중지 ${fmtNumber(state.products.length - activeProducts.length)}</div></div>
         <div class="card kpi click ${low.length ? 'alert' : ''}" data-pop="low" title="부족 품목 보기"><div class="label">안전재고 미달</div><div class="value num">${fmtNumber(low.length)}</div><div class="sub">전체 기준 ${fmtNumber(totalLow)} · 기준창고 ${fmtNumber(baseLow)}</div></div>
-        <div class="card kpi click" data-pop="IN" title="오늘 입고 보기"><div class="label">오늘 입고</div><div class="value num" data-k="in">–</div><div class="sub">거래 건수</div></div>
-        <div class="card kpi click" data-pop="OUT" title="오늘 출고 보기"><div class="label">오늘 출고</div><div class="value num" data-k="out">–</div><div class="sub">거래 건수</div></div>
+        <div class="card kpi click" data-pop="IN" title="오늘 입고 보기"><div class="label">오늘 입고</div><div class="value num" data-k="in">–</div><div class="sub" data-k="insub">개</div></div>
+        <div class="card kpi click" data-pop="OUT" title="오늘 출고 보기"><div class="label">오늘 출고</div><div class="value num" data-k="out">–</div><div class="sub" data-k="outsub">개</div></div>
       </div>
       <div class="kpis" data-kpis2></div>
       <div class="grid-2">
@@ -105,8 +105,10 @@ export default {
     });
     try {
       const sum = await ledgerSummary(7);
-      el.querySelector('[data-k="in"]').textContent = fmtNumber(sum.todayIn);
-      el.querySelector('[data-k="out"]').textContent = fmtNumber(sum.todayOut);
+      el.querySelector('[data-k="in"]').textContent = `${fmtNumber(sum.todayInQty)}개`;
+      el.querySelector('[data-k="insub"]').textContent = `거래 ${fmtNumber(sum.todayIn)}건`;
+      el.querySelector('[data-k="out"]').textContent = `${fmtNumber(sum.todayOutQty)}개`;
+      el.querySelector('[data-k="outsub"]').textContent = `거래 ${fmtNumber(sum.todayOut)}건 · 주문 ${fmtNumber(sum.todayOutOrders)}건`;
       el.querySelector('[data-trend]').innerHTML = lineChart(sum.trend.map((t) => ({ label: t.date.slice(5).replace('-', '/'), title: `${t.date.slice(5).replace('-', '/')} (${'일월화수목금토'[new Date(`${t.date}T00:00:00`).getDay()]}) 마감`, value: t.qty })), { unit: '총 재고', suffix: '개' });
       const productName = (id) => state.products.find((p) => p.id === id)?.name || id;
       const whName = (id) => state.warehouses.find((w) => w.id === id)?.name || id;

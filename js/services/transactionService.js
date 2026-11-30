@@ -465,11 +465,13 @@ export async function ledgerSummary(days = 7) {
   const from = new Date(today); from.setDate(from.getDate() - (days - 1));
   const lines = await ledgerBetween(dateString(from), dateString(today));
   const todayStr = dateString(today);
-  const todayIn = new Set(); const todayOut = new Set();
+  // 오늘 입고·출고: 수량(개)과 거래 건수, 출고는 주문 건수도
+  const todayIn = new Set(); const todayOut = new Set(); const outOrders = new Set();
+  let inQty = 0; let outQty = 0;
   lines.forEach((l) => {
     if (l.bizDate !== todayStr || l.cancelled === 'Y') return;
-    if (l.kind === 'IN') todayIn.add(l.txnId);
-    if (l.kind === 'OUT') todayOut.add(l.txnId);
+    if (l.kind === 'IN') { todayIn.add(l.txnId); inQty += l.qty; }
+    if (l.kind === 'OUT') { todayOut.add(l.txnId); outQty -= l.qty; outOrders.add(l.refNo || `${l.txnId}-${l.line}`); }
   });
   const dayKeys = [];
   for (let i = days - 1; i >= 0; i -= 1) { const d = new Date(today); d.setDate(d.getDate() - i); dayKeys.push(dateString(d)); }
@@ -482,7 +484,7 @@ export async function ledgerSummary(days = 7) {
     level -= net[dayKeys[i]];
   }
   const recent = await recentLines(10);
-  return { todayIn: todayIn.size, todayOut: todayOut.size, trend, recent };
+  return { todayIn: todayIn.size, todayOut: todayOut.size, todayInQty: inQty, todayOutQty: outQty, todayOutOrders: outOrders.size, trend, recent };
 }
 
 /** 최근 출고된 주문번호+제품 → 거래ID (같은 주문을 두 번 출고하지 않도록) */

@@ -1,6 +1,7 @@
 // ④ 입출고관리: 입고, 출고, 주문 일괄출고(제품사전 매칭), 거래 내역·상세·취소
 import { state } from '../core/state.js';
 import { allowingNegative } from '../components/stockGuard.js';
+import { openRentalAssign, looksRental } from '../components/rentalAssign.js';
 import { escapeHtml, fmtNumber, dateString, shortDateTime } from '../utils/formatter.js';
 import { openModal, toast, confirmDialog } from '../components/modal.js';
 import { renderTable } from '../components/table.js';
@@ -68,7 +69,7 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
       ${cancellable && byLine ? '<div class="toolbar" style="padding:0 0 8px;border:0"><input class="input" data-find placeholder="받는 사람·주문번호·모델로 줄 찾기" style="max-width:280px"><span class="td-sub" data-picked>취소할 줄을 고르세요 (고르지 않으면 남은 줄 전체)</span></div>' : ''}
       ${h.kind === 'TRF' ? transferTable(lines) : ''}
       <div class="table-wrap" ${h.kind === 'TRF' ? 'hidden' : ''}><table class="data"><thead><tr>${cancellable && byLine ? '<th></th>' : ''}<th>#</th><th>제품</th><th>창고</th><th class="r">수량</th><th class="r">처리 후 재고</th><th>주문번호 · 경로</th>${orders.length ? '<th>받는 사람</th>' : ''}</tr></thead><tbody>
-        ${lines.map((l) => { const o = orderOf(l); const p = state.products.find((x) => x.id === l.productId); const off = l.cancelled === 'Y'; return `<tr class="${off ? 'cancelled' : ''}" data-line="${l.line}" data-text="${escapeHtml([p?.groupId, l.refNo, o?.receiver, o?.mobile].join(' ').toLowerCase())}">${cancellable && byLine ? `<td>${off ? '' : `<input type="checkbox" data-pick="${l.line}" ${preselectLine === l.line ? 'checked' : ''} aria-label="${l.line}번 줄 고르기">`}</td>` : ''}<td>${l.line}</td><td><span class="td-main">${escapeHtml(p?.groupId || l.productId)}</span><div class="td-sub">${escapeHtml(codeName('TXN_TYPE', l.type))}${off ? ' · 취소됨' : ''}</div></td><td>${escapeHtml(warehouseLabel(l.warehouseId))}</td><td class="r">${qtyHtml(l.qty)}</td><td class="r num">${fmtNumber(l.after)}</td><td class="td-sub">${escapeHtml(l.refNo || '')}${l.partner ? `<div>${escapeHtml(l.partner)}</div>` : ''}</td>${orders.length ? `<td>${o ? `${escapeHtml(o.receiver)}<div class="td-sub">${escapeHtml(formatPhone(o.mobile || o.phone))}</div>` : ''}</td>` : ''}</tr>`; }).join('')}
+        ${lines.map((l) => { const o = orderOf(l); const p = state.products.find((x) => x.id === l.productId); const off = l.cancelled === 'Y'; return `<tr class="${off ? 'cancelled' : ''}" data-line="${l.line}" data-text="${escapeHtml([p?.groupId, l.refNo, o?.receiver, o?.mobile].join(' ').toLowerCase())}">${cancellable && byLine ? `<td>${off ? '' : `<input type="checkbox" data-pick="${l.line}" ${preselectLine === l.line ? 'checked' : ''} aria-label="${l.line}번 줄 고르기">`}</td>` : ''}<td>${l.line}</td><td><span class="td-main">${escapeHtml(p?.groupId || l.productId)}</span><div class="td-sub">${escapeHtml(codeName('TXN_TYPE', l.type))}${off ? ' · 취소됨' : ''}</div></td><td>${escapeHtml(warehouseLabel(l.warehouseId))}</td><td class="r">${qtyHtml(l.qty)}</td><td class="r num">${fmtNumber(l.after)}</td><td class="td-sub">${escapeHtml(l.refNo || '')}${l.partner ? `<div>${escapeHtml(l.partner)}</div>` : ''}</td>${orders.length ? `<td>${o ? `${escapeHtml(o.receiver)}<div class="td-sub">${escapeHtml(formatPhone(o.mobile || o.phone))}</div>${off ? '' : `<button type="button" class="btn xs" data-rentorder="${l.line}" title="이 주문을 대여로 등록">대여로</button>`}` : ''}</td>` : ''}</tr>`; }).join('')}
       </tbody></table></div>
       ${cancellable ? `<h3 class="section-title">취소</h3><p class="td-sub">원거래는 그대로 두고, 수량을 되돌리는 취소 거래를 새로 만듭니다.${byLine ? ' 손님 한 명의 주문만 취소하려면 그 줄만 고르세요.' : ''}</p>
         <label class="field" data-field="reason"><span>취소 사유</span><input class="input" name="reason" maxlength="200" placeholder="예: 고객 주문 취소, 수량 오입력"></label>` : ''}`,
@@ -95,7 +96,11 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
     const q = e.target.value.trim().toLowerCase();
     m.body.querySelectorAll('tbody tr[data-line]').forEach((tr) => { tr.hidden = !!q && !tr.dataset.text.includes(q); });
   });
-  m.body.addEventListener('click', (e) => { const a = e.target.closest('[data-txn]'); if (a) { e.preventDefault(); openTxnDetail(a.dataset.txn); } });
+  m.body.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-txn]'); if (a) { e.preventDefault(); openTxnDetail(a.dataset.txn); return; }
+    const ro = e.target.closest('[data-rentorder]');
+    if (ro) { const o = orderOf({ line: Number(ro.dataset.rentorder) }); if (o) { m.close(); setTimeout(() => import('./orderSearch.js').then((mod) => mod.rentFromOrder(o, onChanged)), 0); } }
+  });
   upd();
   if (preselectLine) m.body.querySelector(`tr[data-line="${preselectLine}"]`)?.scrollIntoView?.({ block: 'center' });
   return m;
@@ -493,10 +498,10 @@ function renderBulk(box, isIn) {
   let cache = null; // { prod: Map, stock: Map, need: Map }
   const buildCache = () => {
     const prod = new Map(state.products.map((p) => [p.id, p]));
-    const wh = get('wh').value;
-    const stock = new Map(state.stock.filter((x) => x.warehouseId === wh).map((x) => [x.productId, x.qty]));
+    // 재고·필요 수량은 줄마다 고른 창고 기준 (제품|창고)
+    const stock = new Map(state.stock.map((x) => [`${x.productId}|${x.warehouseId}`, x.qty]));
     const need = new Map();
-    rows.forEach((r) => { if (r.include && r.productId) need.set(r.productId, (need.get(r.productId) || 0) + r.qty); });
+    rows.forEach((r) => { if (r.include && r.productId) { const k = `${r.productId}|${r.wh}`; need.set(k, (need.get(k) || 0) + r.qty); } });
     cache = { prod, stock, need };
   };
 
@@ -505,12 +510,14 @@ function renderBulk(box, isIn) {
     const inc = rows.filter((r) => r.include);
     const unmatched = inc.filter((r) => !r.productId).length;
     const dups = rows.filter((r) => r.dup).length;
-    const short = isIn ? 0 : [...need.entries()].filter(([pid, q]) => (stock.get(pid) || 0) < q).length;
+    const short = isIn ? 0 : [...need.entries()].filter(([k, q]) => (stock.get(k) || 0) < q).length;
+    const rentalN = isIn ? 0 : rows.filter((r) => !r.rental && looksRental(r.raw)).length;
+    const rentedN = rows.filter((r) => r.rental).length;
     const people = rows.filter((r) => r.person).length;
     const checkN = rows.filter(needsCheck).length;
     const byCo = new Map(); inc.forEach((r) => { const c = companyOf(r) || '?'; byCo.set(c, (byCo.get(c) || 0) + 1); });
     return `<strong>${rows.length}줄</strong> · ${isIn ? '입고' : '출고'} 대상 ${inc.length}줄
-        <span class="chip ok">찾음 ${inc.length - unmatched}</span>${unmatched ? `<span class="chip danger">못 찾음 ${unmatched}</span>` : ''}${dups ? `<span class="chip mute">중복 제외 ${dups}</span>` : ''}${short ? `<span class="chip warn">재고 부족 ${short}품목</span>` : ''}${people ? `<span class="chip info">받는 사람 정보 ${people}줄</span>` : ''}
+        <span class="chip ok">찾음 ${inc.length - unmatched}</span>${unmatched ? `<span class="chip danger">못 찾음 ${unmatched}</span>` : ''}${dups ? `<span class="chip mute">중복 제외 ${dups}</span>` : ''}${short ? `<span class="chip warn">재고 부족 ${short}품목</span>` : ''}${people ? `<span class="chip info">받는 사람 정보 ${people}줄</span>` : ''}${rentalN ? `<span class="chip warn" title="상품명에 대여·렌탈이 들어간 줄: 줄의 '대여' 버튼으로 대여 등록">대여로 보이는 줄 ${rentalN}</span>` : ''}${rentedN ? `<span class="chip ok">대여 등록 ${rentedN}</span>` : ''}
         ${!isIn ? [...byCo.entries()].map(([c, n]) => `<span class="chip ${c === '?' ? 'danger' : 'info'}">${c === '?' ? '상호 없음' : escapeHtml(codeName('COMPANY', c))} ${n}</span>`).join('') : ''}
         <span class="spacer"></span>
         <label class="td-sub" style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-onlycheck ${onlyCheck ? 'checked' : ''}> 확인 필요한 줄만 (${checkN})</label>
@@ -521,14 +528,16 @@ function renderBulk(box, isIn) {
   function rowHtml(r, i) {
     const { prod, stock, need } = cache;
     const p = prod.get(r.productId);
-    const st = r.productId ? (stock.get(r.productId) || 0) : 0;
-    const lacking = !isIn && r.include && r.productId && st < need.get(r.productId);
+    const key = `${r.productId}|${r.wh}`;
+    const st = r.productId ? (stock.get(key) || 0) : 0;
+    const lacking = !isIn && r.include && r.productId && st < need.get(key);
     return `<tr data-i="${i}" class="${r.include ? '' : 'inactive'}">
         <td><input type="checkbox" data-f="include" ${r.include ? 'checked' : ''} aria-label="포함"></td>
         ${multiCo() ? `<td>${r.company ? `<span class="chip info">${escapeHtml(codeName('COMPANY', r.company))}</span>` : '<span class="chip danger">없음</span>'}</td>` : ''}
         <td class="raw-name" ${r.orderNo ? `title="주문번호 ${escapeHtml(r.orderNo)}"` : ''}>${escapeHtml(r.raw)}${r.codes && r.codes.some(Boolean) ? `<div class="td-sub">자체코드 ${escapeHtml(r.codes.filter(Boolean).join(' / '))}</div>` : ''}${r.dup ? `<div><span class="chip mute">${escapeHtml(r.dup)}</span></div>` : ''}</td>
-        <td><span class="match ${r.productId ? (METHOD_CLASS[r.method] || 'm-guess') : 'm-none'}">${escapeHtml(r.method)}</span>${r.candidates ? `<div class="td-sub">후보: ${escapeHtml(r.candidates.join(', '))}</div>` : ''}${!r.productId && r.suggestModel ? `<div class="td-sub">새 모델 후보 ${escapeHtml(r.suggestModel)}</div>` : ''}</td>
-        <td class="prod-cell"><input class="input" list="bulk-products" data-f="product" value="${escapeHtml(p ? (p.groupId || p.id) : '')}" placeholder="모델코드 입력"><div class="td-sub">${escapeHtml(p ? p.name.slice(0, 40) : '')}</div><div class="row-btns">${!r.productId ? `<button type="button" class="btn xs" data-newp="${i}" title="새 제품으로 등록하거나 기존 제품에 연결">＋ 등록</button>` : ''}${r.productId ? `<button type="button" class="btn xs" data-fix="${i}" title="연결 바꾸기·제품 정보 고치기·등록 취소">✎ 수정</button>` : ''}</div></td>
+        <td>${r.rental ? `<span class="chip ok">대여 ${escapeHtml(r.rental.code)}</span><div class="td-sub">${escapeHtml(r.rental.id)} · 출고 안 함</div>` : `<span class="match ${r.productId ? (METHOD_CLASS[r.method] || 'm-guess') : 'm-none'}">${escapeHtml(r.method)}</span>`}${!r.rental && !isIn && looksRental(r.raw) ? '<div><span class="chip warn">대여?</span></div>' : ''}${r.candidates ? `<div class="td-sub">후보: ${escapeHtml(r.candidates.join(', '))}</div>` : ''}${!r.productId && r.suggestModel ? `<div class="td-sub">새 모델 후보 ${escapeHtml(r.suggestModel)}</div>` : ''}</td>
+        <td class="prod-cell"><input class="input" list="bulk-products" data-f="product" value="${escapeHtml(p ? (p.groupId || p.id) : '')}" placeholder="모델코드 입력"><div class="td-sub">${escapeHtml(p ? p.name.slice(0, 40) : '')}</div><div class="row-btns">${!r.productId ? `<button type="button" class="btn xs" data-newp="${i}" title="새 제품으로 등록하거나 기존 제품에 연결">＋ 등록</button>` : ''}${r.productId ? `<button type="button" class="btn xs" data-fix="${i}" title="연결 바꾸기·제품 정보 고치기·등록 취소">✎ 수정</button>` : ''}${!isIn && !r.rental && (!r.productId || looksRental(r.raw)) ? `<button type="button" class="btn xs" data-rentrow="${i}" title="대여 주문이면 대여 장비를 골라 대여로 등록 (재고 출고 안 함)">대여</button>` : ''}</div></td>
+        <td><select class="input wh-sel" data-f="wh" aria-label="창고">${state.warehouses.filter((w) => w.active !== 'N').map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === r.wh ? 'selected' : ''}>${escapeHtml(w.name)}</option>`).join('')}</select></td>
         <td class="r num ${lacking ? 'diff-neg' : ''}">${r.productId ? fmtNumber(st) : '–'}</td>
         <td class="r"><input class="input qty" type="number" min="1" value="${r.qty}" data-f="qty"></td>
         ${isIn ? '' : `<td class="td-sub">${r.person ? `${escapeHtml(r.person)}<div>${escapeHtml(formatPhone(r.phone))}</div>` : ''}${r.partner ? `<div>${escapeHtml(r.partner)}</div>` : ''}</td>`}
@@ -545,7 +554,7 @@ function renderBulk(box, isIn) {
     const pager = pages > 1 ? `<div class="pager" style="justify-content:center;gap:4px;padding:8px 0"><button class="btn sm" data-pg="${pageNo - 1}" ${pageNo === 1 ? 'disabled' : ''}>이전</button><span class="td-sub">${pageNo} / ${pages} 쪽 (${fmtNumber(idx.length)}줄)</span><button class="btn sm" data-pg="${pageNo + 1}" ${pageNo === pages ? 'disabled' : ''}>다음</button></div>` : '';
     result.innerHTML = `
       <div class="toolbar" data-summary>${summaryHtml()}</div>${pager}
-      <div class="table-wrap"><table class="data bulk-table ${isIn ? 'is-in' : ''} ${multiCo() ? 'multi' : ''}"><thead><tr><th class="c-inc"><input type="checkbox" data-allinc ${rows.filter((r, i) => idx.includes(i)).every((r) => r.include) ? 'checked' : ''} title="보이는 줄 전체 포함·빼기" aria-label="전체 포함"> 포함</th>${multiCo() ? '<th class="c-co">상호</th>' : ''}<th class="c-raw">입력한 내용</th><th class="c-how">찾은 방법</th><th class="c-prod">제품 (모델코드)</th><th class="r c-st">재고</th><th class="r c-qty">수량</th>${isIn ? '' : '<th class="c-who">받는 사람 · 경로</th>'}<th class="c-learn"><input type="checkbox" data-alllearn title="보이는 줄 전체 사전 기억 켜기·끄기" aria-label="전체 사전 기억"> 사전</th></tr></thead><tbody>
+      <div class="table-wrap"><table class="data bulk-table ${isIn ? 'is-in' : ''} ${multiCo() ? 'multi' : ''}"><thead><tr><th class="c-inc"><input type="checkbox" data-allinc ${rows.filter((r, i) => idx.includes(i)).every((r) => r.include) ? 'checked' : ''} title="보이는 줄 전체 포함·빼기" aria-label="전체 포함"> 포함</th>${multiCo() ? '<th class="c-co">상호</th>' : ''}<th class="c-raw">입력한 내용</th><th class="c-how">찾은 방법</th><th class="c-prod">제품 (모델코드)</th><th class="c-wh">창고</th><th class="r c-st">재고</th><th class="r c-qty">수량</th>${isIn ? '' : '<th class="c-who">받는 사람 · 경로</th>'}<th class="c-learn"><input type="checkbox" data-alllearn title="보이는 줄 전체 사전 기억 켜기·끄기" aria-label="전체 사전 기억"> 사전</th></tr></thead><tbody>
       ${shown.map((i) => rowHtml(rows[i], i)).join('') || '<tr><td colspan="10" class="td-sub">확인할 줄이 없습니다.</td></tr>'}
       </tbody></table></div>${pager}
       <div class="actions-bar"><span class="td-sub">${isIn ? '같은 거래로 한 번에 입고합니다.' : '상호별로 거래를 따로 기록하고, 줄마다 받는 사람·주소·연락처·주문경로를 주문 상세에 저장합니다 (반품·교환 검색용).'} "추정"으로 찾은 줄은 꼭 확인하세요.</span><span class="spacer"></span><button class="btn" data-learnonly title="재고·거래는 그대로 두고, 연결한 상품명만 제품사전에 저장">${isIn ? '입고' : '출고'} 없이 사전에만 저장</button><button class="btn primary" data-post ${inc ? '' : 'disabled'}>${inc}줄 ${isIn ? '입고' : '출고'} 처리</button></div>`;
@@ -584,7 +593,7 @@ function renderBulk(box, isIn) {
     for (let k = 0; k < list.length; k += 1) {
       if (k && k % 100 === 0) { result.innerHTML = `<div class="loading"><div class="spinner"></div>제품을 찾는 중 ${k} / ${list.length}</div>`; await new Promise((r) => setTimeout(r, 0)); }
       const o = list[k];
-      const row = { ...o, qty: Math.max(1, o.qty || 1), orderNo: o.orderNo || '', person: o.person || '', phone: o.phone || '', address: o.address || '', include: true, dup: '', ...resolveRow(o) };
+      const row = { ...o, qty: Math.max(1, o.qty || 1), orderNo: o.orderNo || '', person: o.person || '', phone: o.phone || '', address: o.address || '', include: true, dup: '', wh: get('wh').value, whManual: false, ...resolveRow(o) };
       if (!isIn && row.orderNo && row.productId) {
         const key = `${row.orderNo}|${row.productId}`;
         if (shipped.has(key)) { row.dup = `이미 출고 ${shipped.get(key)}`; row.include = false; }
@@ -936,7 +945,8 @@ function renderBulk(box, isIn) {
       showMapping(read[0].rows, read[0].file.name);
     } catch (err) { toast(err.message, 'error'); }
   });
-  get('wh').addEventListener('change', () => rows.length && draw());
+  // 위쪽 창고는 기본값: 줄에서 따로 바꾸지 않은 줄만 따라감
+  get('wh').addEventListener('change', () => { rows.forEach((r) => { if (!r.whManual) r.wh = get('wh').value; }); if (rows.length) draw(); });
   get('company').addEventListener('change', () => rows.length && draw());
   result.addEventListener('change', (e) => {
     const tr = e.target.closest('tr[data-i]');
@@ -951,6 +961,7 @@ function renderBulk(box, isIn) {
       r.candidates = null; r.canLearn = true; r.learn = !!r.productId;
     }
     if (f === 'qty') r.qty = Math.max(1, Math.floor(Number(e.target.value) || 1));
+    if (f === 'wh') { r.wh = e.target.value; r.whManual = true; }
     if (f === 'learn') { r.learn = e.target.checked; return; }
     if (f === 'include') r.include = e.target.checked;
     touched.add(r.productId); touched.delete('');
@@ -978,6 +989,13 @@ function renderBulk(box, isIn) {
     if (e.target.closest('[data-onlycheck]')) { onlyCheck = e.target.closest('[data-onlycheck]').checked; pageNo = 1; draw(); return; }
     if (e.target.closest('[data-create]')) { openCreate(); return; }
     if (e.target.closest('[data-checkguess]')) { openCheck(); return; }
+    const rr = e.target.closest('[data-rentrow]');
+    if (rr) {
+      const r = rows[Number(rr.dataset.rentrow)];
+      openRentalAssign({ hint: r.raw, renter: r.person, mobile: r.phone, address: r.address, companyCode: companyOf(r), channel: r.partner || get('partner').value.trim(), orderNo: r.orderNo,
+        onDone: (rental) => { Object.assign(r, { rental: { id: rental.id, code: rental.itemCode }, include: false, learn: false }); draw(); } });
+      return;
+    }
     const fx = e.target.closest('[data-fix]');
     if (fx) { openFix(Number(fx.dataset.fix)); return; }
     const np = e.target.closest('[data-newp]');
@@ -992,13 +1010,14 @@ function renderBulk(box, isIn) {
     try {
       let orderCount = 0;
       // 상호별로 거래를 나눠 기록 (입고는 상호 하나 또는 없음)
+      // 상호·창고별로 거래를 나눠 기록 (입고는 상호 하나 또는 없음)
       const groups = new Map();
-      inc.forEach((r) => { const c = isIn ? get('company').value : companyOf(r); if (!groups.has(c)) groups.set(c, []); groups.get(c).push(r); });
-      for (const [co, list] of groups) {
-        if (!requestIds.has(co)) requestIds.set(co, uuid());
+      inc.forEach((r) => { const c = isIn ? get('company').value : companyOf(r); const k = `${c}|${r.wh}`; if (!groups.has(k)) groups.set(k, { co: c, wh: r.wh, list: [] }); groups.get(k).list.push(r); });
+      for (const [gk, { co, wh, list }] of groups) {
+        if (!requestIds.has(gk)) requestIds.set(gk, uuid());
         const params = {
-          type: get('type').value, warehouseId: get('wh').value, bizDate: get('bizDate').value, partner: get('partner').value.trim(),
-          companyCode: co, memo: `${isIn ? '일괄 입고' : '일괄 출고'} ${list.length}줄${list[0].file ? ` (${list[0].file})` : ''}`, requestId: requestIds.get(co),
+          type: get('type').value, warehouseId: wh, bizDate: get('bizDate').value, partner: get('partner').value.trim(),
+          companyCode: co, memo: `${isIn ? '일괄 입고' : '일괄 출고'} ${list.length}줄${list[0].file ? ` (${list[0].file})` : ''}`, requestId: requestIds.get(gk),
           items: list.map((r) => ({
             productId: r.productId, qty: r.qty, refNo: r.orderNo, partner: r.partner || '', memo: r.memo || '',
             order: isIn ? null : {
@@ -1009,7 +1028,7 @@ function renderBulk(box, isIn) {
         };
         const res = await allowingNegative((neg) => (isIn ? postInOut({ ...params, allowNegative: neg }) : postOutWithOrders({ ...params, allowNegative: neg })));
         orderCount += res.orders?.length || 0;
-        done.push(`${co ? codeName('COMPANY', co) : '상호 없음'} ${res.txnId}(${res.lines.length}줄)`);
+        done.push(`${co ? codeName('COMPANY', co) : '상호 없음'}·${state.warehouses.find((w) => w.id === wh)?.name || wh} ${res.txnId}(${res.lines.length}줄)`);
         list.forEach((r) => { r.include = false; r.dup = `처리됨 ${res.txnId}`; });
       }
       files.forEach((f) => rememberAdmin(f.sheets[f.sheet].name, f.company));

@@ -105,6 +105,12 @@ function renderLogin(message = '') {
     <p>회사 데이터가 저장된 Google 계정으로 로그인하세요. 이 프로그램은 자신이 만든 스프레드시트에만 접근합니다.</p>
     ${message ? `<div class="notice error">${escapeHtml(message)}</div>` : ''}
     <div class="actions"><button class="btn primary big" data-login>Google 계정으로 로그인</button>${window.PROPEL_NO_DEMO ? '' : '<button class="btn big" data-demo>데모로 실행</button>'}</div>`);
+  // 지운 클라이언트·주소 불일치(deleted_client, invalid_client, origin_mismatch)로 막혔을 때 ID를 다시 넣을 수 있게
+  const fromConfig = !!APP.clientId;
+  card.insertAdjacentHTML('beforeend', `<p class="td-sub" style="margin-top:16px">로그인 창에 <code>deleted_client</code>, <code>invalid_client</code>, <code>origin_mismatch</code> 같은 오류가 나오나요? ${fromConfig
+    ? '클라이언트 ID가 프로그램 설정(config.js)에 들어 있습니다. 관리자에게 그 값을 확인해 달라고 하세요.'
+    : '<button type="button" class="btn sm" data-resetclient>클라이언트 ID 다시 입력</button>'}</p>`);
+  card.querySelector('[data-resetclient]')?.addEventListener('click', () => { localStorage.removeItem(STORAGE.clientId); renderSetup(); });
   card.querySelector('[data-demo]')?.addEventListener('click', startDemo);
   card.querySelector('[data-login]').addEventListener('click', async (e) => {
     e.target.disabled = true;

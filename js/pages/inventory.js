@@ -15,6 +15,8 @@ import { openTxnDetail } from './transactions.js';
 
 let f = { q: '', brand: '', category: '', show: 'stocked' };
 let page = 1;
+let view = 'product'; // product(제품별) | wh(창고별)
+let selWh = '';
 let unsubscribe = null;
 let forecast = null; // 소진 예상 계산 결과 (화면을 열 때마다 새로 계산)
 
@@ -28,6 +30,12 @@ function rows() {
       && (!q || [p.id, p.name, p.groupId, p.barcode].some((v) => String(v).toLowerCase().includes(q))))
     .sort((a, b) => (a.p.groupId || a.p.id).localeCompare(b.p.groupId || b.p.id));
 }
+/** 거르지 않은 전체 (창고별 보기에서 창고 기준으로 다시 거름) */
+rows.all = () => {
+  const map = stockByProduct();
+  return state.products.filter((p) => p.active !== 'N' || (map.get(p.id)?.total || 0) !== 0)
+    .map((p) => ({ p, s: safetyStatus(p, map), by: map.get(p.id)?.byWarehouse || {} }));
+};
 
 async function openHistory(p) {
   const m = openModal({ title: `${p.name} · 재고 변동 이력`, wide: true, body: '<div class="loading"><div class="spinner"></div></div>', actions: [{ label: '닫기' }] });
@@ -132,6 +140,8 @@ export default {
       <div class="page-head"><div><h2>재고관리</h2><p>제품별·창고별 현재고와 안전재고를 비교합니다. 재고 수량은 거래로만 바뀝니다.</p></div><span class="spacer"></span>
         <button class="btn primary" data-order>발주 제안</button><button class="btn" data-recalc>재고 재계산</button><button class="btn" data-csv>엑셀 다운로드</button><button class="btn" data-print>인쇄</button></div>
       <div class="card">
+        <div class="tabs"><button data-view="product">제품별 보기</button><button data-view="wh">창고별 보기</button></div>
+        <div data-whcards></div>
         <div class="toolbar">
           <input class="input grow" type="search" name="q" placeholder="제품명, 모델코드, 바코드" value="${escapeHtml(f.q)}">
           <select class="input" name="brand">${codeOptions('BRAND', f.brand, { allLabel: '전체 브랜드' })}</select>
@@ -141,7 +151,44 @@ export default {
         <div data-table></div>
       </div>`;
     el.querySelector('[name=show]').value = f.show;
+    // ---------- 창고별 보기: 창고 카드 → 그 창고에 있는 제품과 수량 ----------
+    const whRows = () => {
+      const q = f.q.trim().toLowerCase();
+      return rows.all().filter(({ p, by }) => {
+        const qty = by[selWh] || 0;
+        if (f.show === 'stocked' && qty === 0) return false;
+        if (f.show === 'zero' && qty !== 0) return false;
+        if (f.show === 'neg' && qty >= 0) return false;
+        if (f.show === 'low' && !(p.safetyStock && qty < (selWh === base?.id ? (p.baseSafetyStock || p.safetyStock) : 0))) return false;
+        return (!f.brand || p.brandCode === f.brand) && (!f.category || p.categoryCode === f.category)
+          && (!q || [p.name, p.groupId, p.barcode].some((v) => String(v || '').toLowerCase().includes(q)));
+      }).sort((a, b) => (b.by[selWh] || 0) - (a.by[selWh] || 0) || String(a.p.groupId).localeCompare(String(b.p.groupId)));
+    };
+    const drawWh = () => {
+      if (!selWh || !whs().some((w) => w.id === selWh)) selWh = base?.id || whs()[0]?.id || '';
+      const all = rows.all();
+      el.querySelector('[data-whcards]').innerHTML = `<div class="kpis wh-cards">${whs().map((w) => {
+        const qs = all.map((r) => r.by[w.id] || 0);
+        const total = qs.reduce((a, b) => a + b, 0); const items = qs.filter((q) => q > 0).length; const neg = qs.filter((q) => q < 0).length;
+        return `<div class="card kpi click ${w.id === selWh ? 'sel' : ''}" data-wh="${escapeHtml(w.id)}"><div class="label">${escapeHtml(w.name)}${w.isBase === 'Y' ? ' <span class="chip info">기준</span>' : ''}</div><div class="value num">${fmtNumber(total)}<span style="font-size:14px;font-weight:500"> 개</span></div><div class="sub">${fmtNumber(items)}품목${neg ? ` · <span class="diff-neg">마이너스 ${fmtNumber(neg)}</span>` : ''}</div></div>`;
+      }).join('')}</div>`;
+      const wname = warehouseLabel(selWh);
+      renderTable(el.querySelector('[data-table]'), {
+        rows: whRows(), page, pageSize: 50, onPage: (n) => { page = n; draw(); },
+        empty: `<strong>${escapeHtml(wname)}에 조건에 맞는 제품이 없습니다</strong>`,
+        columns: [
+          { label: '모델코드', html: ({ p }) => `<span class="td-main">${escapeHtml(p.groupId || p.id)}</span><div class="td-sub">${escapeHtml(codeName('BRAND', p.brandCode))} · ${escapeHtml(codeName('CATEGORY', p.categoryCode))}</div>` },
+          { label: '제품명', html: ({ p }) => `<span style="white-space:normal">${escapeHtml(p.name.slice(0, 60))}</span>` },
+          { label: `${wname} 재고`, align: 'r', html: ({ by }) => `<strong class="num ${(by[selWh] || 0) < 0 ? 'diff-neg' : ''}" style="font-size:16px">${fmtNumber(by[selWh] || 0)}</strong>` },
+          { label: '다른 창고', html: ({ by }) => whs().filter((w) => w.id !== selWh && by[w.id]).map((w) => `<span class="chip mute">${escapeHtml(w.name)} ${fmtNumber(by[w.id])}</span>`).join(' ') || '<span class="td-sub">–</span>' },
+          { label: '전체', align: 'r', html: ({ s: st }) => `<span class="num">${fmtNumber(st.total)}</span>` },
+        ],
+      });
+    };
     const draw = () => {
+      el.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === view)));
+      el.querySelector('[data-whcards]').hidden = view !== 'wh';
+      if (view === 'wh') { drawWh(); return; }
       const list = rows();
       renderTable(el.querySelector('[data-table]'), {
         rows: list, page, pageSize: 50, onPage: (n) => { page = n; draw(); },
@@ -165,6 +212,15 @@ export default {
       const h = e.target.closest('[data-hist]');
       if (h) openHistory(state.products.find((p) => p.id === h.dataset.hist));
       if (e.target.closest('[data-recalc]')) openRecalc();
+      const vb = e.target.closest('[data-view]'); if (vb) { view = vb.dataset.view; page = 1; draw(); return; }
+      const wc = e.target.closest('[data-wh]'); if (wc) { selWh = wc.dataset.wh; page = 1; draw(); return; }
+      if (e.target.closest('[data-csv]') && view === 'wh') {
+        downloadText(`창고재고_${warehouseLabel(selWh)}_${dateString()}.csv`, toCsv([
+          { label: '창고', value: () => warehouseLabel(selWh) }, { label: '모델코드', value: (r) => r.p.groupId }, { label: '제품명', value: (r) => r.p.name },
+          { label: '브랜드', value: (r) => codeName('BRAND', r.p.brandCode) }, { label: '수량', value: (r) => r.by[selWh] || 0 }, { label: '전체', value: (r) => r.s.total },
+        ], whRows()));
+        return;
+      }
       if (e.target.closest('[data-order]')) openOrderSuggest();
       if (e.target.closest('[data-print]')) window.print();
       if (e.target.closest('[data-csv]')) {

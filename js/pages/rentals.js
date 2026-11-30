@@ -2,11 +2,11 @@
 import { state, onStateChange } from '../core/state.js';
 import { escapeHtml, fmtNumber, formatPhone, dateString } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
-import { openModal, toast } from '../components/modal.js';
+import { openModal, toast, confirmDialog } from '../components/modal.js';
 import { codeOptions } from '../components/formParts.js';
 import {
   rentalFleet, startRental, returnRental, loadRentals, loadRentalItems, updateRentalItem, createRentalItem, itemHistory,
-  ITEM_FIELDS, CONDITIONS, previewRentalItemImport, applyRentalItemImport, exportRentalSheet,
+  ITEM_FIELDS, CONDITIONS, previewRentalItemImport, applyRentalItemImport, exportRentalSheet, deleteRentalItem, restoreRentalItem,
 } from '../services/rentalService.js';
 import { readTableFile, downloadWorkbook } from '../utils/fileReader.js';
 
@@ -80,7 +80,7 @@ function openReturn(x) {
 
 async function openItem(x) {
   const it = x.item;
-  const acts = x.available ? '<button class="btn sm primary" type="button" data-rent>대여</button>' : x.active ? '<button class="btn sm" type="button" data-return>반납</button>' : '';
+  const acts = `${x.available ? '<button class="btn sm primary" type="button" data-rent>대여</button>' : x.active ? '<button class="btn sm" type="button" data-return>반납</button>' : ''}${x.active || x.inspecting ? '' : ' <button class="btn sm danger" type="button" data-del>장비 삭제</button>'}`;
   const m = openModal({
     title: `${it.code} · ${it.model || it.item}`, wide: true,
     body: `<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px">${chip(x.status)}${x.active ? `<span class="td-sub">${escapeHtml(x.active.renter)} · ${escapeHtml(x.active.startDate)} ~ ${escapeHtml(x.active.dueDate)}</span>` : ''}<span style="flex:1"></span>${acts}</div>
@@ -94,6 +94,10 @@ async function openItem(x) {
   });
   m.body.querySelector('[data-rent]')?.addEventListener('click', () => { m.close(); setTimeout(() => openRent(x), 0); });
   m.body.querySelector('[data-return]')?.addEventListener('click', () => { m.close(); setTimeout(() => openReturn(x), 0); });
+  m.body.querySelector('[data-del]')?.addEventListener('click', async () => {
+    if (!(await confirmDialog(`${it.code} ${it.model || it.item}을(를) 삭제할까요? 목록에서 빠지고, 대여·변경 이력은 남습니다. "삭제한 장비"에서 되살릴 수 있습니다.`, { confirmLabel: '삭제', danger: true }))) return;
+    try { await deleteRentalItem(it, m.body.querySelector('[data-reason]').value.trim()); toast(`${it.code}을(를) 삭제했습니다.`, 'success'); m.close(); } catch (err) { m.setError(err.message); }
+  });
   const h = await itemHistory(it.code);
   const box = m.body.querySelector('[data-hist]');
   if (box) {
@@ -154,7 +158,7 @@ export default {
         <div class="toolbar" data-filters>
           <input class="input grow" type="search" name="q" placeholder="품목코드, 모델명, 품목, 브랜드, 위치, 대여자" value="${escapeHtml(f.q)}">
           <select class="input" name="midCat"></select><select class="input" name="subCat"></select><select class="input" name="location"></select>
-          <select class="input" name="status"><option value="">전체 상태</option>${Object.keys(STATUS_CLASS).map((s) => `<option ${s === f.status ? 'selected' : ''}>${s}</option>`).join('')}</select>
+          <select class="input" name="status"><option value="">전체 상태</option>${Object.keys(STATUS_CLASS).map((s) => `<option ${s === f.status ? 'selected' : ''}>${s}</option>`).join('')}<option value="삭제됨" ${f.status === '삭제됨' ? 'selected' : ''}>삭제한 장비</option></select>
         </div>
         <div data-table><div class="loading"><div class="spinner"></div></div></div>
       </div>`;
@@ -180,6 +184,19 @@ export default {
             { label: '대여자', html: (r) => `${escapeHtml(r.renter)}<div class="td-sub">${escapeHtml(formatPhone(r.mobile))}</div>` },
             { label: '기간', html: (r) => `<span class="td-sub">${escapeHtml(r.startDate)} ~ ${escapeHtml(r.returnedDate || r.dueDate)}</span>` },
             { label: '상태', html: (r) => `<span class="chip ${r.status === '대여중' ? 'info' : r.returnCondition === '이상' ? 'warn' : 'ok'}">${escapeHtml(r.status)}${r.returnCondition === '이상' ? ' · 이상' : ''}</span>` },
+          ],
+        });
+        return;
+      }
+      if (f.status === '삭제됨') {
+        const del = (state.rentalItems || []).filter((it) => it.active === 'N').sort((a, b) => a.code.localeCompare(b.code));
+        renderTable(el.querySelector('[data-table]'), {
+          rows: del, page, pageSize: 50, onPage: (n) => { page = n; draw(); }, empty: '<strong>삭제한 장비가 없습니다</strong>',
+          columns: [
+            { label: '품목코드', html: (it) => `<span class="td-main">${escapeHtml(it.code)}</span>` },
+            { label: '품목 · 모델', html: (it) => `${escapeHtml(it.item)} <strong>${escapeHtml(it.model)}</strong>` },
+            { label: '위치', html: (it) => escapeHtml(it.location) },
+            { label: '', align: 'r', html: (it) => `<button class="btn sm" data-restore="${escapeHtml(it.code)}">되살리기</button>` },
           ],
         });
         return;
@@ -210,6 +227,8 @@ export default {
     });
     el.querySelector('[data-table]').addEventListener('click', (e) => {
       const find = (code) => fleet.find((x) => x.item.code === code);
+      const rs = e.target.closest('[data-restore]');
+      if (rs) { const it = state.rentalItems.find((x) => x.code === rs.dataset.restore); restoreRentalItem(it).then(() => toast(`${it.code}을(를) 되살렸습니다.`, 'success')).catch((err) => toast(err.message, 'error')); return; }
       const a = e.target.closest('[data-rent]'); if (a) { openRent(find(a.dataset.rent)); return; }
       const b = e.target.closest('[data-return]'); if (b) { openReturn(find(b.dataset.return)); return; }
       const tr = e.target.closest('tbody tr'); const code = tr?.querySelector('[data-open]')?.dataset.open;

@@ -11,7 +11,9 @@ import { resolve } from '../services/dictionaryService.js';
 import { codeName } from '../services/dbService.js';
 import { navigate } from '../core/router.js';
 import { openTxnDetail } from './transactions.js';
-import { isLineCancelled } from '../services/transactionService.js';
+import { isLineCancelled, cancelTxn } from '../services/transactionService.js';
+import { openRentalAssign } from '../components/rentalAssign.js';
+import { allowingNegative } from '../components/stockGuard.js';
 
 const f = { q: '', period: '30', company: '', channel: '' }; // 반품·교환은 대부분 한 달 안이라 기본 30일 (늘려서 찾을 수 있음)
 const model = (pid) => state.products.find((p) => p.id === pid)?.groupId || pid;
@@ -65,6 +67,22 @@ function openRmaForm(order, type, onSaved) {
 }
 
 /** 주문 상세 팝업 + 반품·교환 버튼 */
+/** 출고로 처리된 주문을 대여로 바꾸기: 대여 등록 + (선택) 그 주문 출고 취소로 재고 되돌리기 */
+export function rentFromOrder(order, onChanged) {
+  return openRentalAssign({
+    hint: order.productName, renter: order.receiver, mobile: order.mobile || order.phone, address: order.address,
+    companyCode: order.companyCode, channel: order.channel, orderNo: order.orderNo,
+    extraHtml: `<label class="td-sub" style="display:flex;gap:6px;align-items:center;margin-top:12px"><input type="checkbox" data-undo checked> 이 주문의 재고 출고를 취소해 재고를 되돌림 (대여 장비는 일반 재고에서 나가지 않으므로)</label>`,
+    onDone: async (rental, body) => {
+      if (body.querySelector('[data-undo]')?.checked) {
+        await allowingNegative((neg) => cancelTxn(order.txnId, `대여로 바꿈 (${rental.id})`, { allowNegative: neg, lines: [order.line] }));
+        toast('주문의 출고를 취소해 재고를 되돌렸습니다.', 'success');
+      }
+      onChanged?.();
+    },
+  });
+}
+
 export async function openOrderDetail(order, onChanged) {
   const rmas = (await loadRma()).filter((r) => r.orderId === order.id);
   const cancelled = order.status === '주문취소' || await isLineCancelled(order.txnId, order.line);
@@ -87,6 +105,7 @@ export async function openOrderDetail(order, onChanged) {
     actions: left > 0 ? [
       { label: '닫기' },
       ...(!cancelled && !rmas.length ? [{ label: '이 주문 출고 취소', variant: 'danger', onClick: () => { setTimeout(() => openTxnDetail(order.txnId, onChanged, { preselectLine: order.line }), 0); } }] : []),
+      ...(!cancelled && !rmas.length ? [{ label: '대여로 등록', onClick: () => { setTimeout(() => rentFromOrder(order, onChanged), 0); } }] : []),
       { label: '교환 접수', onClick: () => { setTimeout(() => openRmaForm(order, '교환', onChanged), 0); } },
       { label: '반품 접수', variant: 'primary', onClick: () => { setTimeout(() => openRmaForm(order, '반품', onChanged), 0); } },
     ] : [{ label: '닫기' }, ...(rmas.length ? [{ label: '반품/교환 패널로', onClick: () => { setTimeout(() => navigate('#/returns'), 0); } }] : [])],

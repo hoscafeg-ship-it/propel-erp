@@ -208,6 +208,25 @@ async function busyState(code) {
   };
 }
 
+/** 장비 삭제: 대여 중·검수 중이면 막음. 행과 이력은 남기고 목록에서 숨김(사용여부 N) → "삭제한 장비"에서 되살릴 수 있음 */
+export async function deleteRentalItem(item, reason) {
+  const saved = await withLock('대여 장비 삭제', async () => {
+    const busy = await busyState(item.code);
+    if (busy.rented) throw new ApiError('validation', '대여 중인 장비는 삭제할 수 없습니다. 반납 처리 후 삭제하세요.');
+    if (busy.inspecting) throw new ApiError('validation', '검수 대기 중인 장비는 삭제할 수 없습니다. 검수를 마친 뒤 삭제하세요.');
+    return updateRentalItemInLock(item.code, { active: 'N' }, '삭제', reason || '');
+  });
+  notifyStateChange();
+  await writeLog('대여', '대여장비', item.code, `삭제${reason ? `: ${reason}` : ''}`);
+  return saved;
+}
+export async function restoreRentalItem(item) {
+  const saved = await withLock('대여 장비 되살리기', () => updateRentalItemInLock(item.code, { active: 'Y' }, '되살리기', ''));
+  notifyStateChange();
+  await writeLog('대여', '대여장비', item.code, '되살리기');
+  return saved;
+}
+
 // ---------- 대여 · 반납 ----------
 export async function startRental(item, { renter, mobile, address, startDate, dueDate, memo, companyCode, channel, orderNo }) {
   if (!String(renter || '').trim()) throw new ApiError('validation', '대여자 이름을 입력해 주세요.');
