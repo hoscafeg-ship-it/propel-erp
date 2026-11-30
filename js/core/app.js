@@ -2,6 +2,7 @@
 import { APP, STORAGE, LOCK } from './config.js';
 import { state } from './state.js';
 import { defineRoute, startRouter, stopRouter } from './router.js';
+import { renderMobile } from '../mobile/mobile.js';
 import { initAuth, signIn, signOut, hasValidToken, fetchProfile, enableDemoAuth } from '../services/auth.js';
 import { installDemoBackend, seedDemoData, seedDemoScenario } from '../services/demo.js';
 import { findExistingDb, createDb, connectDb, disconnectDb } from '../services/dbService.js';
@@ -182,9 +183,33 @@ function renderCreateDb() {
 }
 
 // ---------- 4. 메인 화면 ----------
+// ---------- 화면 고르기: 휴대폰은 모바일 화면, PC는 기존 화면 (메뉴에서 바꿀 수 있고, 고른 것은 기억) ----------
+const VIEW_KEY = 'propel.view';
+const wantMobile = () => {
+  const v = localStorage.getItem(VIEW_KEY);
+  if (v === 'mobile') return true;
+  if (v === 'pc') return false;
+  return window.matchMedia?.('(max-width: 760px)').matches || false;
+};
+let unmountMobile = null;
+function mountMobile() {
+  stopRouter();
+  document.body.classList.add('mobile-mode');
+  unmountMobile = renderMobile(root, {
+    onPc: () => { localStorage.setItem(VIEW_KEY, 'pc'); mountPc(); },
+    onSignOut: logout,
+  });
+}
+
 async function start(meta) {
   loading('데이터를 불러오는 중');
   await connectDb(meta);
+  if (wantMobile()) mountMobile(); else mountPc();
+}
+
+function mountPc() {
+  unmountMobile?.(); unmountMobile = null;
+  document.body.classList.remove('mobile-mode');
   root.innerHTML = `
     <div class="shell">
       <aside class="sidebar" id="sidebar"></aside>
@@ -194,7 +219,7 @@ async function start(meta) {
   const sidebar = document.getElementById('sidebar');
   const topbar = document.getElementById('topbar');
   renderSidebar(sidebar);
-  renderHeader(topbar, { onSignOut: logout });
+  renderHeader(topbar, { onSignOut: logout, onMobile: () => { localStorage.setItem(VIEW_KEY, 'mobile'); mountMobile(); } });
   document.getElementById('scrim').addEventListener('click', () => document.body.classList.remove('nav-open'));
   startRouter(document.getElementById('page'), {
     defaultPath: '/dashboard',

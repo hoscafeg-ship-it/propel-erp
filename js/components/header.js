@@ -8,7 +8,7 @@ import { navigate } from '../core/router.js';
 const SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
 const BELL_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>';
 
-export function renderHeader(el, { onSignOut }) {
+export function renderHeader(el, { onSignOut, onMobile }) {
   el.innerHTML = `
     <button class="icon-btn menu-toggle" data-menu aria-label="메뉴 열기">☰</button>
     <h1 data-title></h1>
@@ -91,6 +91,7 @@ export function renderHeader(el, { onSignOut }) {
   document.addEventListener('click', (e) => { if (!el.contains(e.target)) closeAll(); });
   userDrop.addEventListener('click', (e) => {
     if (e.target.closest('[data-signout]')) { closeAll(); onSignOut?.(); }
+    if (e.target.closest('[data-mobile]')) { closeAll(); onMobile?.(); }
   });
   bellDrop.addEventListener('click', (e) => { if (e.target.closest('a')) closeAll(); });
 
@@ -102,6 +103,7 @@ export function renderHeader(el, { onSignOut }) {
       <h3>${escapeHtml(u.email || '')}</h3>
       ${state.db ? `<a class="item" href="${escapeHtml(state.db.url)}" target="_blank" rel="noopener">구글 스프레드시트 열기<div class="meta">${escapeHtml(state.db.title)}</div></a>` : ''}
       <a class="item" href="#/settings">시스템 설정</a>
+      <button class="item" data-mobile>휴대폰 화면으로 보기</button>
       <button class="item" data-signout>로그아웃</button>`;
     const low = lowStockProducts();
     const dot = el.querySelector('[data-count]');
