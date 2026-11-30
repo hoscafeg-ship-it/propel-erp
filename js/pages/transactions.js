@@ -532,7 +532,7 @@ function renderBulk(box, isIn) {
     const st = r.productId ? (stock.get(key) || 0) : 0;
     const lacking = !isIn && r.include && r.productId && st < need.get(key);
     return `<tr data-i="${i}" class="${r.include ? '' : 'inactive'}">
-        <td><input type="checkbox" data-f="include" ${r.include ? 'checked' : ''} aria-label="포함"></td>
+        <td><input type="checkbox" data-f="include" ${r.include ? 'checked' : ''} ${/^(이미|파일 안 중복)/.test(r.dup || '') ? 'disabled title="이미 출고·대여됐거나 파일 안에서 겹치는 주문번호라 출고할 수 없습니다"' : ''} aria-label="포함"></td>
         ${multiCo() ? `<td>${r.company ? `<span class="chip info">${escapeHtml(codeName('COMPANY', r.company))}</span>` : '<span class="chip danger">없음</span>'}</td>` : ''}
         <td class="raw-name" ${r.orderNo ? `title="주문번호 ${escapeHtml(r.orderNo)}"` : ''}>${escapeHtml(r.raw)}${r.codes && r.codes.some(Boolean) ? `<div class="td-sub">자체코드 ${escapeHtml(r.codes.filter(Boolean).join(' / '))}</div>` : ''}${r.dup ? `<div><span class="chip mute">${escapeHtml(r.dup)}</span></div>` : ''}</td>
         <td>${r.rental ? `<span class="chip ok">대여 ${escapeHtml(r.rental.code)}</span><div class="td-sub">${escapeHtml(r.rental.id)} · 출고 안 함</div>` : `<span class="match ${r.productId ? (METHOD_CLASS[r.method] || 'm-guess') : 'm-none'}">${escapeHtml(r.method)}</span>`}${!r.rental && !isIn && looksRental(r.raw) ? '<div><span class="chip warn">대여?</span></div>' : ''}${r.candidates ? `<div class="td-sub">후보: ${escapeHtml(r.candidates.join(', '))}</div>` : ''}${!r.productId && r.suggestModel ? `<div class="td-sub">새 모델 후보 ${escapeHtml(r.suggestModel)}</div>` : ''}</td>
@@ -587,6 +587,9 @@ function renderBulk(box, isIn) {
     result.innerHTML = '<div class="loading"><div class="spinner"></div>제품을 찾는 중</div>';
     let shipped = new Map();
     if (!isIn) { try { shipped = await shippedOrderKeys(120); } catch (e) { toast(`출고 이력을 확인하지 못했습니다: ${e.message}`, 'error'); } }
+    // 대여로 등록한 주문은 재고 출고 기록이 없으므로 대여 기록으로 따로 확인 (주문번호 기준)
+    let rented = new Map();
+    if (!isIn) { try { const { loadRentals } = await import('../services/rentalService.js'); rented = new Map((await loadRentals(true)).filter((r) => r.orderNo).map((r) => [String(r.orderNo), r.id])); } catch { /* 대여 기록을 못 읽어도 출고 확인은 계속 */ } }
     const seen = new Set();
     const out = [];
     // 100줄마다 잠깐 쉬어 화면이 멈추지 않게 (진행 상황 표시)
@@ -594,11 +597,18 @@ function renderBulk(box, isIn) {
       if (k && k % 100 === 0) { result.innerHTML = `<div class="loading"><div class="spinner"></div>제품을 찾는 중 ${k} / ${list.length}</div>`; await new Promise((r) => setTimeout(r, 0)); }
       const o = list[k];
       const row = { ...o, qty: Math.max(1, o.qty || 1), orderNo: o.orderNo || '', person: o.person || '', phone: o.phone || '', address: o.address || '', include: true, dup: '', wh: get('wh').value, whManual: false, ...resolveRow(o) };
-      if (!isIn && row.orderNo && row.productId) {
+      if (!isIn && row.orderNo && rented.has(String(row.orderNo))) { row.dup = `이미 대여 등록 ${rented.get(String(row.orderNo))}`; row.include = false; }
+      else if (!isIn && row.orderNo && shipped.has(`${row.orderNo}|*`) && !(row.productId && shipped.has(`${row.orderNo}|${row.productId}`))) {
+        // 같은 주문번호가 다른 제품으로 이미 출고됨 (그 사이 연결을 바꾼 경우 등): 카페24 품목별 주문번호는 줄마다 고유하므로 중복으로 봄
+        row.dup = `이미 출고 (다른 제품으로) ${shipped.get(`${row.orderNo}|*`)}`; row.include = false;
+      } else if (!isIn && row.orderNo && row.productId) {
         const key = `${row.orderNo}|${row.productId}`;
         if (shipped.has(key)) { row.dup = `이미 출고 ${shipped.get(key)}`; row.include = false; }
-        else if (seen.has(key)) { row.dup = '파일 안 중복'; row.include = false; }
-        seen.add(key);
+      }
+      // 이번에 올린 파일 안에서 같은 주문번호가 또 나오면 (제품이 달라도) 두 번째부터 중복
+      if (!isIn && row.orderNo && !row.dup) {
+        if (seen.has(String(row.orderNo))) { row.dup = '파일 안 중복 (같은 주문번호)'; row.include = false; }
+        seen.add(String(row.orderNo));
       }
       out.push(row);
     }
@@ -983,7 +993,7 @@ function renderBulk(box, isIn) {
     if (e.target.closest('[data-dropbad]')) { rows.forEach((r) => { if (!r.productId) r.include = false; }); draw(); return; }
     const pg = e.target.closest('[data-pg]'); if (pg) { pageNo = Number(pg.dataset.pg); draw(); result.scrollIntoView?.({ block: 'start' }); return; }
     const allInc = e.target.closest('[data-allinc]');
-    if (allInc) { const on = allInc.checked; visibleIdx().forEach((i) => { rows[i].include = on; }); draw(); return; }
+    if (allInc) { const on = allInc.checked; visibleIdx().forEach((i) => { if (!/^(이미|파일 안 중복)/.test(rows[i].dup || '')) rows[i].include = on; }); draw(); return; }
     const allLearn = e.target.closest('[data-alllearn]');
     if (allLearn) { const on = allLearn.checked; visibleIdx().forEach((i) => { if (rows[i].canLearn && rows[i].productId) rows[i].learn = on; }); draw(); return; }
     if (e.target.closest('[data-onlycheck]')) { onlyCheck = e.target.closest('[data-onlycheck]').checked; pageNo = 1; draw(); return; }

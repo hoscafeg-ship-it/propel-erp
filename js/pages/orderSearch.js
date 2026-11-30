@@ -11,7 +11,7 @@ import { resolve } from '../services/dictionaryService.js';
 import { codeName } from '../services/dbService.js';
 import { navigate } from '../core/router.js';
 import { openTxnDetail } from './transactions.js';
-import { isLineCancelled, cancelTxn } from '../services/transactionService.js';
+import { isLineCancelled, cancelTxn, ledgerBetween } from '../services/transactionService.js';
 import { openRentalAssign } from '../components/rentalAssign.js';
 import { allowingNegative } from '../components/stockGuard.js';
 
@@ -122,6 +122,7 @@ export function renderOrderSearch(box) {
           <select class="input" name="period"><option value="30">최근 30일</option><option value="90">최근 90일</option><option value="180">최근 6개월</option><option value="365">최근 1년</option></select>
           <select class="input" name="company">${codeOptions('COMPANY', f.company, { allLabel: '전체 상호' })}</select>
           <select class="input" name="channel"><option value="">전체 주문경로</option></select>
+          <label class="td-sub" style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-onlydup> 중복 출고 의심만</label>
           <span class="td-sub" data-ocount></span>
         </div>
       </div>
@@ -130,6 +131,7 @@ export function renderOrderSearch(box) {
   box.querySelector('[name=period]').value = f.period;
   const list = box.querySelector('[data-list]');
   let rows = []; let page = 1;
+  let dupOf = new Map(); let onlyDup = false; // 주문번호 → 취소 안 된 출고 횟수
 
   async function load() {
     list.innerHTML = '<div class="loading"><div class="spinner"></div>주문 상세를 읽는 중</div>';
@@ -138,16 +140,24 @@ export function renderOrderSearch(box) {
       const d = new Date(); d.setDate(d.getDate() - (days - 1));
       const from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       rows = await searchOrders({ from, q: f.q, company: f.company, channel: f.channel });
+      // 같은 주문번호가 두 번 이상 출고됐는지 (출고를 취소한 줄은 빼고 셈)
+      const [all, lines] = await Promise.all([searchOrders({ from }), ledgerBetween(from, dateString()).catch(() => [])]);
+      const cancelled = new Set(lines.filter((l) => l.cancelled === 'Y').map((l) => `${l.txnId}-${l.line}`));
+      dupOf = new Map();
+      all.forEach((o) => { if (!o.orderNo || o.status === '주문취소' || cancelled.has(`${o.txnId}-${o.line}`)) return; dupOf.set(o.orderNo, (dupOf.get(o.orderNo) || 0) + 1); });
       const sel = box.querySelector('[name=channel]');
       const cur = sel.value;
       sel.innerHTML = `<option value="">전체 주문경로</option>${orderChannels().map((c) => `<option ${c === cur ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}`;
       page = 1; draw();
     } catch (e) { list.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`; }
   }
+  const dupN = (o) => (o.orderNo ? dupOf.get(o.orderNo) || 0 : 0);
   function draw() {
-    box.querySelector('[data-ocount]').textContent = `${fmtNumber(rows.length)}건`;
+    const dupRows = rows.filter((o) => dupN(o) > 1);
+    const shown = onlyDup ? dupRows : rows;
+    box.querySelector('[data-ocount]').innerHTML = `${fmtNumber(shown.length)}건${dupRows.length ? ` · <span class="diff-neg">중복 출고 의심 ${fmtNumber(dupRows.length)}줄</span>` : ''}`;
     renderTable(list, {
-      rows, page, pageSize: 50, onPage: (n) => { page = n; draw(); },
+      rows: shown, page, pageSize: 50, onPage: (n) => { page = n; draw(); },
       rowClass: () => 'clickable',
       empty: f.q ? '<strong>찾는 주문이 없습니다</strong>기간을 늘리거나 이름 일부, 연락처 뒷자리로 찾아보세요.' : '<strong>출고된 주문 상세가 없습니다</strong>일괄 출고(카페24 파일)나 받는 사람 정보를 넣은 출고가 여기에 쌓입니다.',
       columns: [
@@ -156,6 +166,7 @@ export function renderOrderSearch(box) {
         { label: '수령인', html: (o) => `<span class="td-main">${escapeHtml(o.receiver)}</span>` },
         { label: '연락처', html: (o) => `<span class="num">${escapeHtml(formatPhone(o.mobile || o.phone))}</span>` },
         { label: '주소', html: (o) => `<span style="white-space:normal;display:inline-block;max-width:300px">${escapeHtml(o.address)}</span>` },
+        { label: '주문번호', html: (o) => `<span class="td-sub">${escapeHtml(o.orderNo || '–')}</span>${dupN(o) > 1 ? `<div><span class="chip danger" title="같은 주문번호가 ${dupN(o)}번 출고됨 (취소한 출고 제외). 하나를 열어 '이 주문 출고 취소'로 정리하세요.">중복 출고? ${dupN(o)}번</span></div>` : ''}` },
         { label: '제품', html: (o) => `<span class="td-main">${escapeHtml(model(o.productId))}</span> <span class="td-sub">× ${fmtNumber(o.qty)}</span>` },
         { label: '상태', html: (o) => statusChip(o) },
         { label: '', align: 'r', html: (o) => `<button class="btn sm" data-open="${escapeHtml(o.id)}">열기</button>` },
@@ -164,7 +175,10 @@ export function renderOrderSearch(box) {
   }
   let timer = null;
   box.querySelector('[name=q]').addEventListener('input', (e) => { clearTimeout(timer); timer = setTimeout(() => { f.q = e.target.value; load(); }, 250); });
-  box.querySelector('.toolbar').addEventListener('change', (e) => { if (e.target.name in f) { f[e.target.name] = e.target.value; load(); } });
+  box.querySelector('.toolbar').addEventListener('change', (e) => {
+    if (e.target.matches('[data-onlydup]')) { onlyDup = e.target.checked; page = 1; draw(); return; }
+    if (e.target.name in f) { f[e.target.name] = e.target.value; load(); }
+  });
   list.addEventListener('click', (e) => {
     const tr = e.target.closest('tr');
     if (!tr || !tr.closest('tbody')) return;

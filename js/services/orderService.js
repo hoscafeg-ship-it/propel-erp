@@ -4,7 +4,7 @@ import { SHEET } from '../core/schema.js';
 import { state, notifyStateChange } from '../core/state.js';
 import { table, withLock, ApiError } from './api.js';
 import { reserveSequence, writeLog, codeName } from './dbService.js';
-import { buildInOutLines, commitInLock } from './transactionService.js';
+import { buildInOutLines, commitInLock, findShippedOrderNos, duplicateOrderError } from './transactionService.js';
 import { nowString, dateString, phoneKey, cleanPersonName } from '../utils/formatter.js';
 import { formatSeqId } from '../utils/idGenerator.js';
 
@@ -42,6 +42,9 @@ async function readSince(cutoff) {
 export async function postOutWithOrders({ type, warehouseId, companyCode, bizDate, partner, memo, requestId, items, allowNegative = false }) {
   const lines = buildInOutLines({ type, warehouseId, items, companyCode });
   const result = await withLock('출고', async () => {
+    // 이미 출고된 주문번호면 기록하지 않음 (잠금 안에서 확인: 두 사람이 같은 파일을 동시에 처리해도 막힘)
+    const dups = await findShippedOrderNos(items.map((it) => it.order?.orderNo || it.refNo), { exceptRequestId: requestId });
+    if (dups.length) throw duplicateOrderError(dups);
     const res = await commitInLock(lines, { bizDate, partner, memo, requestId, companyCode }, { allowNegative });
     if (res.duplicate) return { ...res, orders: [] };
     const withOrder = items.map((it, i) => ({ it, line: res.lines[i] })).filter((x) => x.it.order);

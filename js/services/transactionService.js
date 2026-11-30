@@ -303,8 +303,33 @@ export function buildInOutLines({ type, warehouseId, items, companyCode = '', ta
   }));
 }
 
-export function postInOut(params) {
+/**
+ * 이미 출고된 주문번호 찾기 (최근 120일, 취소한 출고 제외). 같은 요청을 다시 보낸 경우(exceptRequestId)는 빼고 셈
+ */
+export async function findShippedOrderNos(nos, { exceptRequestId = '', days = 120 } = {}) {
+  const want = new Set(nos.map((n) => String(n || '').trim()).filter(Boolean));
+  if (!want.size) return [];
+  const to = dateString();
+  const lines = await ledgerBetween(daysBefore(to, days), to);
+  const hit = new Map();
+  lines.forEach((l) => {
+    if (l.kind !== 'OUT' || l.cancelled === 'Y' || !l.refNo || !want.has(String(l.refNo).trim())) return;
+    if (exceptRequestId && l.requestId === exceptRequestId) return;
+    if (!hit.has(String(l.refNo).trim())) hit.set(String(l.refNo).trim(), l.txnId);
+  });
+  return [...hit.entries()].map(([orderNo, txnId]) => ({ orderNo, txnId }));
+}
+export const duplicateOrderError = (dups) => new ApiError('duplicate', `이미 출고된 주문번호라 출고하지 않았습니다: ${dups.slice(0, 5).map((d) => `${d.orderNo} (${d.txnId})`).join(', ')}${dups.length > 5 ? ` 외 ${dups.length - 5}건` : ''}. 출고를 취소한 주문만 다시 출고할 수 있고, 재발송은 반품/교환의 교환품 발송으로 처리하세요.`);
+/** 주문번호처럼 보이는 참조번호 (숫자 6자리 이상 포함). "카페24" 같은 일반 메모는 검사하지 않음 */
+const looksOrderNo = (v) => /\d{6,}/.test(String(v || '').replace(/\D+/g, (m) => (m === '-' ? '' : m)));
+
+export async function postInOut(params) {
   const { type, bizDate, refNo, partner, memo, requestId, companyCode = '', allowNegative = false } = params;
+  // 주문번호로 출고하는 경우: 이미 출고된 번호면 막음 (단건 출고)
+  if (String(type).startsWith('OUT') && looksOrderNo(refNo)) {
+    const dups = await findShippedOrderNos([refNo, ...(params.items || []).map((i) => i.refNo)], { exceptRequestId: requestId });
+    if (dups.length) throw duplicateOrderError(dups);
+  }
   return commit(codeName('TXN_TYPE', type), buildInOutLines(params), { bizDate, refNo, partner, memo, requestId, companyCode }, { allowNegative });
 }
 
@@ -492,6 +517,11 @@ export async function shippedOrderKeys(days = 120) {
   const to = dateString();
   const lines = await ledgerBetween(daysBefore(to, days), to);
   const map = new Map();
-  lines.forEach((l) => { if (l.kind === 'OUT' && l.cancelled !== 'Y' && l.refNo) map.set(`${l.refNo}|${l.productId}`, l.txnId); });
+  // '주문번호|제품'과 '주문번호|*'(제품과 상관없이 그 주문번호가 출고됨) 둘 다 기록
+  lines.forEach((l) => {
+    if (l.kind !== 'OUT' || l.cancelled === 'Y' || !l.refNo) return;
+    map.set(`${l.refNo}|${l.productId}`, l.txnId);
+    map.set(`${l.refNo}|*`, l.txnId);
+  });
   return map;
 }
