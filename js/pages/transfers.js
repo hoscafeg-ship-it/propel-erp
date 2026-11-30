@@ -1,0 +1,122 @@
+// ⑤ 재고이동: 출발 창고 → 도착 창고
+import { state } from '../core/state.js';
+import { allowingNegative } from '../components/stockGuard.js';
+import { dateString } from '../utils/formatter.js';
+import { toast } from '../components/modal.js';
+import { createLineEditor } from '../components/lineEditor.js';
+import { warehouseOptions } from '../components/formParts.js';
+import { postTransfer } from '../services/transactionService.js';
+import { uuid } from '../utils/idGenerator.js';
+import { renderTxnHistory } from './transactions.js';
+import { parseItemLine, parseRouteLine } from '../utils/lineParser.js';
+import { resolve } from '../services/dictionaryService.js';
+import { escapeHtml, fmtNumber } from '../utils/formatter.js';
+
+/** 창고 이름 찾기: 정확히 같거나, 이름이 포함되면 (예: '남도창고' → 남도) */
+const findWarehouse = (name) => {
+  const t = String(name || '').replace(/\s|창고/g, '');
+  const list = state.warehouses.filter((w) => w.active !== 'N');
+  return list.find((w) => w.name === t) || list.find((w) => t.includes(w.name) || w.name.includes(t)) || null;
+};
+
+/** 붙여넣은 글 → 경로별 품목 */
+function parseTransferText(text) {
+  const groups = []; const errors = [];
+  let cur = null;
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (!line.trim()) return;
+    const route = parseRouteLine(line);
+    if (route) {
+      const from = findWarehouse(route.from); const to = findWarehouse(route.to);
+      if (!from || !to) { errors.push(`${i + 1}번째 줄: 창고 "${!from ? route.from : route.to}"을(를) 찾을 수 없습니다.`); cur = null; return; }
+      if (from.id === to.id) { errors.push(`${i + 1}번째 줄: 출발과 도착 창고가 같습니다.`); cur = null; return; }
+      cur = { from, to, items: [] }; groups.push(cur); return;
+    }
+    const item = parseItemLine(line);
+    if (!cur) { errors.push(`${i + 1}번째 줄: 먼저 "석적>남도"처럼 경로를 적어 주세요.`); return; }
+    const r = resolve(item.text);
+    cur.items.push({ text: item.text, qty: item.qty, product: r.product, method: r.method, candidates: r.candidates });
+  });
+  return { groups, errors };
+}
+
+export default {
+  title: '재고이동',
+  render(el) {
+    const others = state.warehouses.filter((w) => w.active !== 'N' && w.isBase !== 'Y');
+    el.innerHTML = `
+      <div class="page-head"><div><h2>재고이동</h2><p>출발 창고는 줄고 도착 창고는 늘어나는 한 거래로 기록됩니다.</p></div></div>
+      <div class="card">
+        <div class="card-body">
+          <div class="form-row">
+            <label class="field"><span>출발 창고</span><select class="input" name="from">${warehouseOptions()}</select></label>
+            <label class="field"><span>도착 창고</span><select class="input" name="to">${warehouseOptions(others[0]?.id)}</select></label>
+            <label class="field"><span>업무일자</span><input class="input" type="date" name="bizDate" value="${dateString()}"></label>
+            <label class="field"><span>메모</span><input class="input" name="memo" maxlength="200" placeholder="이동 사유"></label>
+          </div>
+          <div data-lines></div>
+        </div>
+        <div class="actions-bar"><span class="spacer"></span><button class="btn" data-clear>비우기</button><button class="btn primary" data-post>이동 처리</button></div>
+      </div>
+      <div class="card"><div class="card-head"><h3>일괄 등록</h3></div><div class="card-body">
+        <p style="margin-top:0">경로 줄 다음에 품목을 한 줄씩 적으세요. 경로를 여러 번 쓰면 경로마다 따로 이동합니다.</p>
+        <textarea class="input orders" data-bulk placeholder="석적>남도&#10;rps-390 10개&#10;rh-0810 10개&#10;&#10;교성>대천&#10;PHWG190 2개"></textarea>
+        <div style="margin-top:8px"><button class="btn" data-bulkcheck>확인하기</button></div>
+        <div data-bulkresult></div>
+      </div></div>
+      <div data-history></div>`;
+    const get = (n) => el.querySelector(`[name=${n}]`);
+    const editor = createLineEditor({ getWarehouseId: () => get('from').value, stockLabel: '출발 창고 재고' });
+    el.querySelector('[data-lines]').append(editor.el);
+    get('from').addEventListener('change', () => editor.refresh());
+    const history = renderTxnHistory(el.querySelector('[data-history]'), { kinds: ['TRF'], title: '이동 이력' });
+    let requestId = uuid();
+    el.querySelector('[data-clear]').addEventListener('click', () => editor.clear());
+    // ---------- 일괄 등록 ----------
+    let parsed = null;
+    const bulkBox = el.querySelector('[data-bulkresult]');
+    const drawBulk = () => {
+      const { groups, errors } = parsed;
+      const stockAt = (pid, wid) => state.stock.find((x) => x.productId === pid && x.warehouseId === wid)?.qty || 0;
+      const bad = groups.reduce((a, g) => a + g.items.filter((it) => !it.product).length, 0);
+      const short = groups.reduce((a, g) => a + g.items.filter((it) => it.product && stockAt(it.product.id, g.from.id) < it.qty).length, 0);
+      bulkBox.innerHTML = `${errors.map((x) => `<div class="notice error">${escapeHtml(x)}</div>`).join('')}
+        ${groups.map((g, gi) => `<h3 class="section-title">${escapeHtml(g.from.name)} → ${escapeHtml(g.to.name)} (${g.items.length}품목)</h3>
+          <div class="table-wrap"><table class="data"><thead><tr><th>입력</th><th>찾은 제품</th><th class="r">${escapeHtml(g.from.name)} 재고</th><th class="r">수량</th></tr></thead><tbody>
+          ${g.items.map((it) => `<tr><td>${escapeHtml(it.text)}</td><td>${it.product ? `<span class="match ${it.method === '앞부분 일치' || /추정/.test(it.method) ? 'm-guess' : 'm-dict'}">${escapeHtml(it.method)}</span> <strong>${escapeHtml(it.product.groupId)}</strong>` : `<span class="match m-none">${it.candidates ? `후보: ${escapeHtml(it.candidates.join(', '))}` : '못 찾음'}</span>`}</td>
+            <td class="r num ${it.product && stockAt(it.product.id, g.from.id) < it.qty ? 'diff-neg' : ''}">${it.product ? fmtNumber(stockAt(it.product.id, g.from.id)) : '–'}</td><td class="r num">${fmtNumber(it.qty)}</td></tr>`).join('')}
+          </tbody></table></div>`).join('')}
+        ${groups.length ? `<div class="actions-bar">${bad ? `<span class="chip danger">못 찾은 품목 ${bad}개</span>` : ''}${short ? `<span class="chip warn">재고 부족 ${short}개</span>` : ''}<span class="spacer"></span><button class="btn primary" data-bulkpost ${bad || errors.length ? 'disabled' : ''}>${groups.length}개 경로 이동 처리</button></div>` : ''}`;
+    };
+    el.querySelector('[data-bulkcheck]').addEventListener('click', () => { parsed = parseTransferText(el.querySelector('[data-bulk]').value); drawBulk(); });
+    bulkBox.addEventListener('click', async (e) => {
+      if (!e.target.closest('[data-bulkpost]')) return;
+      e.target.disabled = true;
+      const done = [];
+      try {
+        for (const g of parsed.groups) {
+          const items = []; g.items.forEach((it) => { const ex = items.find((x) => x.productId === it.product.id); if (ex) ex.qty += it.qty; else items.push({ productId: it.product.id, qty: it.qty }); });
+          const res = await allowingNegative((neg) => postTransfer({ fromId: g.from.id, toId: g.to.id, items, bizDate: get('bizDate').value, memo: '일괄 등록', allowNegative: neg }));
+          done.push(`${g.from.name}→${g.to.name} ${res.txnId}`);
+        }
+        toast(`이동 처리했습니다: ${done.join(', ')}`, 'success');
+        el.querySelector('[data-bulk]').value = ''; bulkBox.innerHTML = ''; parsed = null;
+        history.reload();
+      } catch (err) {
+        toast(`${done.length ? `${done.join(', ')} 처리 후 ` : ''}중단: ${err.message}`, 'error');
+        e.target.disabled = false;
+      }
+    });
+
+    el.querySelector('[data-post]').addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      try {
+        const res = await allowingNegative((neg) => postTransfer({ fromId: get('from').value, toId: get('to').value, items: editor.getItems(), bizDate: get('bizDate').value, memo: get('memo').value.trim(), requestId, allowNegative: neg }));
+        toast(`이동 처리했습니다. 거래 ${res.txnId}`, 'success');
+        editor.clear(); get('memo').value = ''; requestId = uuid();
+        history.reload();
+      } catch (err) { toast(err.message, 'error'); }
+      finally { e.target.disabled = false; }
+    });
+  },
+};

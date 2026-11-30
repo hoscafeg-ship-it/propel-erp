@@ -1,0 +1,155 @@
+// ⑦ 자산관리: 리퍼·중고·전시·샘플 등 1개 단위 관리
+import { state, onStateChange } from '../core/state.js';
+import { allowingNegative } from '../components/stockGuard.js';
+import { escapeHtml, fmtNumber } from '../utils/formatter.js';
+import { renderTable } from '../components/table.js';
+import { openModal, toast } from '../components/modal.js';
+import { warehouseOptions, codeOptions, productLabel, warehouseLabel } from '../components/formParts.js';
+import { loadAssets, registerAssets, changeStatus, moveAsset, closeAsset, returnToStock, assetHistory } from '../services/assetService.js';
+import { codeName } from '../services/dbService.js';
+import { resolve } from '../services/dictionaryService.js';
+import { toCsv, downloadText } from '../utils/exporter.js';
+
+const f = { q: '', status: '', state: '보유', wh: '' };
+let page = 1;
+let unsubscribe = null;
+const STATUS_CHIP = { NEW: 'ok', REFURB: 'info', USED: 'info', DISPLAY: 'warn', DISPOSED: 'mute', SAMPLE: 'warn', MISSING_PART: 'danger', ETC: 'mute' };
+const statusChip = (s) => `<span class="chip ${STATUS_CHIP[s] || 'mute'}">${escapeHtml(codeName('ASSET_STATUS', s))}</span>`;
+
+function openRegister() {
+  openModal({
+    title: '자산 등록',
+    body: `<div class="form-grid">
+      <label class="field full"><span>들어온 경로</span><select class="input" name="source"><option value="CONVERT">일반재고에서 전환 (반품 리퍼, 전시용 등 · 일반재고가 줄어듦)</option><option value="PURCHASE">외부에서 입고 (중고 매입 등 · 일반재고 변화 없음)</option></select></label>
+      <label class="field full" data-field="product"><span>제품 (모델코드, 바코드 또는 제품명)</span><input class="input" name="product" list="asset-products" placeholder="예: PHWG190"><datalist id="asset-products">${state.products.filter((p) => p.active !== 'N').map((p) => `<option value="${escapeHtml(p.groupId || p.id)}">${escapeHtml(p.name)}</option>`).join('')}</datalist><span class="hint" data-found></span></label>
+      <label class="field"><span>창고</span><select class="input" name="wh">${warehouseOptions()}</select></label>
+      <label class="field"><span>상태</span><select class="input" name="status">${codeOptions('ASSET_STATUS', 'REFURB', { only: ['NEW', 'REFURB', 'USED', 'DISPLAY', 'SAMPLE', 'MISSING_PART', 'ETC'] })}</select></label>
+      <label class="field"><span>수량 (1개 = 자산 1건)</span><input class="input" name="qty" type="number" min="1" max="50" value="1"></label>
+      <label class="field"><span>식별정보</span><input class="input" name="identifier" maxlength="100" placeholder="시리얼, 외관 메모 등"></label>
+      <label class="field full"><span>사유</span><input class="input" name="reason" maxlength="200" placeholder="예: 반품 입고 후 점검 결과 리퍼 판정"></label>
+    </div>`,
+    actions: [{ label: '취소' }, {
+      label: '등록', variant: 'primary', submit: true,
+      async onClick({ body }) {
+        const v = (n) => body.querySelector(`[name=${n}]`).value;
+        const r = resolve(v('product'));
+        if (!r.product) throw new Error('제품을 찾지 못했습니다. 모델코드나 제품명을 확인해 주세요.');
+        const created = await allowingNegative((neg) => registerAssets({ productId: r.product.id, warehouseId: v('wh'), status: v('status'), qty: Math.floor(Number(v('qty'))), source: v('source'), identifier: v('identifier').trim(), reason: v('reason').trim(), allowNegative: neg }));
+        toast(`자산 ${created.length}건을 등록했습니다 (${created[0].id}${created.length > 1 ? ` 외 ${created.length - 1}` : ''}).`, 'success');
+        return true;
+      },
+    }],
+  }).body.querySelector('[name=product]').addEventListener('input', (e) => {
+    const r = resolve(e.target.value);
+    const hint = e.target.closest('.field').querySelector('[data-found]');
+    hint.textContent = r.product ? `${r.product.name}` : (e.target.value ? '제품을 찾지 못했습니다' : '');
+  });
+}
+
+async function openDetail(asset) {
+  const m = openModal({
+    title: `자산 ${asset.id}`, wide: true,
+    body: `<dl class="dl">
+        <dt>제품</dt><dd>${escapeHtml(productLabel(asset.productId))}</dd>
+        <dt>상태</dt><dd>${statusChip(asset.status)} ${asset.state === '종료' ? `<span class="chip mute">종료 · ${escapeHtml(asset.closeReason)}</span>` : '<span class="chip ok">보유</span>'}</dd>
+        <dt>창고</dt><dd>${escapeHtml(warehouseLabel(asset.warehouseId))}</dd>
+        <dt>식별정보</dt><dd>${escapeHtml(asset.identifier || '–')}</dd>
+        <dt>들어온 경로</dt><dd>${escapeHtml(asset.source)} ${asset.sourceTxnId ? `(${escapeHtml(asset.sourceTxnId)})` : ''}</dd>
+        <dt>등록</dt><dd>${escapeHtml(asset.createdAt)} · ${escapeHtml(asset.createdBy)}</dd>
+      </dl>
+      ${asset.state === '보유' ? `<h3 class="section-title">처리</h3>
+      <div class="form-grid">
+        <label class="field"><span>작업</span><select class="input" name="action">
+          <option value="status">상태 변경</option><option value="move">창고 이동</option><option value="close">판매·폐기로 종료</option><option value="return">점검 완료 → 일반재고로 복귀</option></select></label>
+        <label class="field" data-show="status"><span>새 상태</span><select class="input" name="status">${codeOptions('ASSET_STATUS', asset.status, { only: ['NEW', 'REFURB', 'USED', 'DISPLAY', 'SAMPLE', 'MISSING_PART', 'ETC'] })}</select></label>
+        <label class="field" data-show="move" hidden><span>이동할 창고</span><select class="input" name="wh">${warehouseOptions(asset.warehouseId)}</select></label>
+        <label class="field" data-show="close" hidden><span>종료 구분</span><select class="input" name="closeReason"><option>판매</option><option>폐기</option><option>기타</option></select></label>
+        <label class="field full"><span>사유</span><input class="input" name="reason" maxlength="200"></label>
+      </div>` : ''}
+      <h3 class="section-title">상태 변경 이력</h3><div data-history><div class="loading"><div class="spinner"></div></div></div>`,
+    actions: asset.state === '보유' ? [{ label: '닫기' }, {
+      label: '적용', variant: 'primary', submit: true,
+      async onClick({ body }) {
+        const v = (n) => body.querySelector(`[name=${n}]`).value;
+        const reason = v('reason').trim();
+        const act = v('action');
+        if (act === 'status') await changeStatus(asset, v('status'), reason);
+        if (act === 'move') await moveAsset(asset, v('wh'), reason);
+        if (act === 'close') await closeAsset(asset, v('closeReason'), reason);
+        if (act === 'return') await returnToStock(asset, reason);
+        toast('자산을 변경했습니다.', 'success');
+        return true;
+      },
+    }] : [{ label: '닫기' }],
+  });
+  const actionSel = m.body.querySelector('[name=action]');
+  actionSel?.addEventListener('change', () => m.body.querySelectorAll('[data-show]').forEach((x) => { x.hidden = x.dataset.show !== actionSel.value; }));
+  const hist = await assetHistory(asset.id);
+  const box = m.body.querySelector('[data-history]');
+  if (box) box.innerHTML = hist.map((h) => `<div class="list-row"><div class="grow"><strong>${escapeHtml(h.event)}</strong>${h.reason ? ` · ${escapeHtml(h.reason)}` : ''}<div class="td-sub">${escapeHtml(h.at)} · ${escapeHtml(h.by)}${h.toWarehouseId ? ` · ${escapeHtml(warehouseLabel(h.toWarehouseId))}` : ''}</div></div></div>`).join('') || '<p class="td-sub">이력이 없습니다.</p>';
+}
+
+export default {
+  title: '자산관리',
+  async render(el) {
+    el.innerHTML = `
+      <div class="page-head"><div><h2>자산관리</h2><p>리퍼, 중고, 전시, 샘플처럼 한 개씩 상태를 따로 관리하는 물건입니다. 판매용 일반재고 합계에는 들어가지 않습니다.</p></div><span class="spacer"></span>
+        <button class="btn" data-csv>엑셀 다운로드</button><button class="btn primary" data-new>자산 등록</button></div>
+      <div class="kpis" data-kpis></div>
+      <div class="card">
+        <div class="toolbar">
+          <input class="input grow" type="search" name="q" placeholder="자산ID, 제품명, 모델코드, 식별정보">
+          <select class="input" name="status">${codeOptions('ASSET_STATUS', '', { allLabel: '전체 상태' })}</select>
+          <select class="input" name="state"><option value="보유">보유 중</option><option value="종료">종료</option><option value="">전체</option></select>
+          <select class="input" name="wh">${warehouseOptions('', { all: true, includeInactive: true })}</select>
+        </div>
+        <div data-table><div class="loading"><div class="spinner"></div></div></div>
+      </div>`;
+    el.querySelector('[name=state]').value = f.state;
+    await loadAssets();
+    const list = () => {
+      const q = f.q.trim().toLowerCase();
+      return (state.assets || []).filter((a) => (!f.status || a.status === f.status) && (!f.state || a.state === f.state) && (!f.wh || a.warehouseId === f.wh)
+        && (!q || [a.id, a.identifier, productLabel(a.productId), state.products.find((p) => p.id === a.productId)?.groupId].some((v) => String(v || '').toLowerCase().includes(q))))
+        .sort((a, b) => b.id.localeCompare(a.id));
+    };
+    const draw = () => {
+      const holding = (state.assets || []).filter((a) => a.state === '보유');
+      const counts = {};
+      holding.forEach((a) => { counts[a.status] = (counts[a.status] || 0) + 1; });
+      el.querySelector('[data-kpis]').innerHTML = `<div class="card kpi"><div class="label">보유 자산</div><div class="value num">${fmtNumber(holding.length)}</div></div>`
+        + Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([s, n]) => `<div class="card kpi"><div class="label">${escapeHtml(codeName('ASSET_STATUS', s))}</div><div class="value num">${fmtNumber(n)}</div></div>`).join('');
+      renderTable(el.querySelector('[data-table]'), {
+        rows: list(), page, pageSize: 50, onPage: (n) => { page = n; draw(); },
+        rowClass: (a) => (a.state === '종료' ? 'inactive' : ''),
+        empty: '<strong>조건에 맞는 자산이 없습니다</strong>"자산 등록"으로 리퍼·전시품 등을 추가하세요.',
+        columns: [
+          { label: '자산ID', html: (a) => `<span class="td-main">${escapeHtml(a.id)}</span>` },
+          { label: '제품', html: (a) => `${escapeHtml(productLabel(a.productId).slice(0, 36))}<div class="td-sub">${escapeHtml(state.products.find((p) => p.id === a.productId)?.groupId || '')}</div>` },
+          { label: '상태', html: (a) => statusChip(a.status) },
+          { label: '창고', html: (a) => escapeHtml(warehouseLabel(a.warehouseId)) },
+          { label: '식별정보', html: (a) => `<span class="td-sub">${escapeHtml(a.identifier)}</span>` },
+          { label: '진행', html: (a) => (a.state === '종료' ? `<span class="chip mute">종료 · ${escapeHtml(a.closeReason)}</span>` : '<span class="chip ok">보유</span>') },
+          { label: '최근 변경', html: (a) => `<span class="td-sub">${escapeHtml(a.updatedAt)}</span>` },
+          { label: '', align: 'r', html: (a) => `<button class="btn sm" data-open="${escapeHtml(a.id)}">상세</button>` },
+        ],
+      });
+    };
+    draw();
+    el.querySelector('.toolbar').addEventListener('input', (e) => { if (e.target.name in f) { f[e.target.name] = e.target.value; page = 1; draw(); } });
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-new]')) openRegister();
+      const o = e.target.closest('[data-open]');
+      if (o) openDetail(state.assets.find((a) => a.id === o.dataset.open));
+      if (e.target.closest('[data-csv]')) downloadText('자산목록.csv', toCsv([
+        { label: '자산ID', value: (a) => a.id }, { label: '제품', value: (a) => productLabel(a.productId) },
+        { label: '모델코드', value: (a) => state.products.find((p) => p.id === a.productId)?.groupId || '' },
+        { label: '상태', value: (a) => codeName('ASSET_STATUS', a.status) }, { label: '창고', value: (a) => warehouseLabel(a.warehouseId) },
+        { label: '식별정보', value: (a) => a.identifier }, { label: '진행상태', value: (a) => a.state }, { label: '종료사유', value: (a) => a.closeReason },
+        { label: '들어온경로', value: (a) => a.source }, { label: '등록일시', value: (a) => a.createdAt },
+      ], list()));
+    });
+    unsubscribe = onStateChange(draw);
+  },
+  destroy() { unsubscribe?.(); unsubscribe = null; },
+};

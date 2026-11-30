@@ -1,0 +1,158 @@
+// 입출고관리 → 주문 상세: 송장의 이름·연락처·주소·주문번호로 출고 주문을 찾고, 반품·교환을 접수합니다.
+import { state } from '../core/state.js';
+import { escapeHtml, fmtNumber, formatPhone } from '../utils/formatter.js';
+import { renderTable } from '../components/table.js';
+import { openModal, toast } from '../components/modal.js';
+import { codeOptions, periodRange } from '../components/formParts.js';
+import { searchOrders, orderChannels } from '../services/orderService.js';
+import { createRma, loadRma, defaultHandler } from '../services/rmaService.js';
+import { dateString } from '../utils/formatter.js';
+import { resolve } from '../services/dictionaryService.js';
+import { codeName } from '../services/dbService.js';
+import { navigate } from '../core/router.js';
+import { openTxnDetail } from './transactions.js';
+import { isLineCancelled } from '../services/transactionService.js';
+
+const f = { q: '', period: '30', company: '', channel: '' }; // 반품·교환은 대부분 한 달 안이라 기본 30일 (늘려서 찾을 수 있음)
+const model = (pid) => state.products.find((p) => p.id === pid)?.groupId || pid;
+const statusChip = (o) => {
+  if (!o.returnedQty) return '<span class="chip ok">출고</span>';
+  return `<span class="chip warn">${escapeHtml(o.status || '반품·교환')}</span>`;
+};
+
+/** 반품·교환 접수 창 */
+function openRmaForm(order, type, onSaved) {
+  const left = order.qty - (order.returnedQty || 0);
+  const m = openModal({
+    title: `${type} 접수`,
+    body: `<p style="margin-top:0"><strong>${escapeHtml(model(order.productId))}</strong> · ${escapeHtml(order.receiver)} · ${escapeHtml(codeName('COMPANY', order.companyCode))} ${escapeHtml(order.channel)}</p>
+      <div class="form-grid">
+        <label class="field"><span>${type} 수량 (최대 ${left})</span><input class="input" type="number" name="qty" min="1" max="${left}" value="${left}"></label>
+        <label class="field"><span>사유 <em>*</em></span><select class="input" name="reasonCode">${codeOptions('RETURN_REASON', '', { allLabel: '사유 선택' })}</select></label>
+        <label class="field full"><span>상세사유</span><textarea class="input" name="reason" maxlength="300" placeholder="예: 박스 파손, 작동 안 됨, 다른 모델 수령"></textarea></label>
+        <label class="field"><span>회수접수일</span><input class="input" type="date" name="pickupDate"></label>
+        <label class="field"><span>처리자</span><input class="input" name="handler" value="${escapeHtml(defaultHandler())}"></label>
+        <label class="field full"><span>처리진행</span><input class="input" name="progress" maxlength="300" placeholder="예: 회수요청 완료"></label>
+        ${type === '교환' ? `<label class="field"><span>보낼 제품 (모델코드)</span><input class="input" name="exModel" list="rma-products" value="${escapeHtml(model(order.productId))}"><datalist id="rma-products">${state.products.filter((p) => p.active !== 'N').map((p) => `<option value="${escapeHtml(p.groupId || p.id)}">`).join('')}</datalist><span class="hint" data-exhint></span></label>
+        <label class="field"><span>보낼 수량</span><input class="input" type="number" name="exQty" min="1" value="${left}"></label>` : ''}
+      </div>
+      <p class="td-sub">접수만 하면 재고는 바뀌지 않습니다(처리 상태: 입고대기). 물건이 돌아오면 반품/교환 패널에서 "입고 처리"를 누르세요.${type === '교환' ? ' 교환품은 회수 전에 먼저 보낼 수도 있습니다.' : ''}</p>`,
+    actions: [{ label: '취소' }, {
+      label: `${type} 접수 저장`, variant: 'primary', submit: true,
+      async onClick({ body }) {
+        const v = (n) => body.querySelector(`[name=${n}]`)?.value ?? '';
+        let exchangeProductId = '';
+        if (type === '교환') {
+          const r = resolve(v('exModel'));
+          if (!r.product) throw new Error('보낼 제품을 찾을 수 없습니다. 모델코드를 확인해 주세요.');
+          exchangeProductId = r.product.id;
+        }
+        const saved = await createRma({
+          orderId: order.id, type, qty: Math.floor(Number(v('qty'))), reasonCode: v('reasonCode'), reason: v('reason').trim(), acceptDate: dateString(),
+          pickupDate: v('pickupDate'), handler: v('handler').trim(), progress: v('progress').trim(),
+          exchangeProductId, exchangeQty: type === '교환' ? Math.floor(Number(v('exQty'))) : 0,
+        });
+        toast(`${type} 접수했습니다 (${saved.id}). 반품/교환 패널에서 진행 상황을 관리합니다.`, 'success');
+        onSaved?.(saved);
+        return true;
+      },
+    }],
+  });
+  m.body.querySelector('[name=exModel]')?.addEventListener('input', (e) => {
+    const r = resolve(e.target.value);
+    m.body.querySelector('[data-exhint]').textContent = r.product ? r.product.name.slice(0, 40) : '제품을 찾지 못했습니다';
+  });
+}
+
+/** 주문 상세 팝업 + 반품·교환 버튼 */
+export async function openOrderDetail(order, onChanged) {
+  const rmas = (await loadRma()).filter((r) => r.orderId === order.id);
+  const cancelled = order.status === '주문취소' || await isLineCancelled(order.txnId, order.line);
+  const left = cancelled ? 0 : order.qty - (order.returnedQty || 0);
+  const p = state.products.find((x) => x.id === order.productId);
+  const m = openModal({
+    title: `주문 ${order.orderNo || order.id}`, wide: true,
+    body: `<dl class="dl">
+        <dt>출고일 · 상호</dt><dd>${escapeHtml(order.bizDate)} · <span class="chip info">${escapeHtml(codeName('COMPANY', order.companyCode))}</span> ${escapeHtml(order.channel)}</dd>
+        <dt>제품</dt><dd><strong>${escapeHtml(p?.groupId || order.productId)}</strong> × ${fmtNumber(order.qty)}<div class="td-sub">${escapeHtml(order.productName || p?.name || '')}</div></dd>
+        <dt>수령인</dt><dd>${escapeHtml(order.receiver)}${order.buyer && order.buyer !== order.receiver ? ` <span class="td-sub">(주문자 ${escapeHtml(order.buyer)})</span>` : ''}</dd>
+        <dt>연락처</dt><dd>${escapeHtml(formatPhone(order.mobile))}${order.phone ? ` · ${escapeHtml(formatPhone(order.phone))}` : ''}</dd>
+        <dt>주소</dt><dd>${escapeHtml(order.address)}</dd>
+        <dt>배송메시지</dt><dd>${escapeHtml(order.deliveryMemo || '–')}</dd>
+        <dt>주문번호</dt><dd>${escapeHtml(order.orderNo)}${order.marketOrderNo ? ` <span class="td-sub">마켓 ${escapeHtml(order.marketOrderNo)}</span>` : ''}</dd>
+        <dt>출고 거래</dt><dd><a href="#" data-txn="${escapeHtml(order.txnId)}">${escapeHtml(order.txnId)}</a>${cancelled ? ' <span class="chip mute">출고 취소됨 · 반품·교환 불가</span>' : ''}</dd>
+        <dt>반품·교환</dt><dd>${order.returnedQty ? `${fmtNumber(order.returnedQty)}개 접수됨` : '없음'} · 남은 수량 ${fmtNumber(left)}</dd>
+      </dl>
+      ${rmas.length ? `<h3 class="section-title">이 주문의 반품·교환</h3><div class="table-wrap"><table class="data"><tbody>${rmas.map((r) => `<tr><td class="td-main">${escapeHtml(r.id)}</td><td>${escapeHtml(r.type)}</td><td>${fmtNumber(r.qty)}개</td><td>${escapeHtml(codeName('RETURN_REASON', r.reasonCode))}</td><td><span class="chip ${r.status === '처리완료' ? 'ok' : r.status === '취소' ? 'mute' : 'warn'}">${escapeHtml(r.status)}</span></td></tr>`).join('')}</tbody></table></div>` : ''}`,
+    actions: left > 0 ? [
+      { label: '닫기' },
+      ...(!cancelled && !rmas.length ? [{ label: '이 주문 출고 취소', variant: 'danger', onClick: () => { setTimeout(() => openTxnDetail(order.txnId, onChanged, { preselectLine: order.line }), 0); } }] : []),
+      { label: '교환 접수', onClick: () => { setTimeout(() => openRmaForm(order, '교환', onChanged), 0); } },
+      { label: '반품 접수', variant: 'primary', onClick: () => { setTimeout(() => openRmaForm(order, '반품', onChanged), 0); } },
+    ] : [{ label: '닫기' }, ...(rmas.length ? [{ label: '반품/교환 패널로', onClick: () => { setTimeout(() => navigate('#/returns'), 0); } }] : [])],
+  });
+  m.body.addEventListener('click', (e) => { const a = e.target.closest('[data-txn]'); if (a) { e.preventDefault(); openTxnDetail(a.dataset.txn); } });
+}
+
+export function renderOrderSearch(box) {
+  box.innerHTML = `
+    <div class="card">
+      <div class="card-body">
+        <input class="input big-search" type="search" name="q" value="${escapeHtml(f.q)}" placeholder="송장의 이름, 연락처(뒷자리 4개도 됨), 주소 일부, 주문번호, 모델코드">
+        <div class="toolbar" style="padding:12px 0 0;border:0">
+          <select class="input" name="period"><option value="30">최근 30일</option><option value="90">최근 90일</option><option value="180">최근 6개월</option><option value="365">최근 1년</option></select>
+          <select class="input" name="company">${codeOptions('COMPANY', f.company, { allLabel: '전체 상호' })}</select>
+          <select class="input" name="channel"><option value="">전체 주문경로</option></select>
+          <span class="td-sub" data-ocount></span>
+        </div>
+      </div>
+      <div data-list><div class="loading"><div class="spinner"></div>주문 상세를 읽는 중</div></div>
+    </div>`;
+  box.querySelector('[name=period]').value = f.period;
+  const list = box.querySelector('[data-list]');
+  let rows = []; let page = 1;
+
+  async function load() {
+    list.innerHTML = '<div class="loading"><div class="spinner"></div>주문 상세를 읽는 중</div>';
+    try {
+      const days = Number(f.period);
+      const d = new Date(); d.setDate(d.getDate() - (days - 1));
+      const from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      rows = await searchOrders({ from, q: f.q, company: f.company, channel: f.channel });
+      const sel = box.querySelector('[name=channel]');
+      const cur = sel.value;
+      sel.innerHTML = `<option value="">전체 주문경로</option>${orderChannels().map((c) => `<option ${c === cur ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}`;
+      page = 1; draw();
+    } catch (e) { list.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`; }
+  }
+  function draw() {
+    box.querySelector('[data-ocount]').textContent = `${fmtNumber(rows.length)}건`;
+    renderTable(list, {
+      rows, page, pageSize: 50, onPage: (n) => { page = n; draw(); },
+      rowClass: () => 'clickable',
+      empty: f.q ? '<strong>찾는 주문이 없습니다</strong>기간을 늘리거나 이름 일부, 연락처 뒷자리로 찾아보세요.' : '<strong>출고된 주문 상세가 없습니다</strong>일괄 출고(카페24 파일)나 받는 사람 정보를 넣은 출고가 여기에 쌓입니다.',
+      columns: [
+        { label: '출고일', html: (o) => `<span class="td-sub">${escapeHtml(o.bizDate)}</span>` },
+        { label: '상호 · 경로', html: (o) => `<span class="chip info">${escapeHtml(codeName('COMPANY', o.companyCode))}</span><div class="td-sub">${escapeHtml(o.channel)}</div>` },
+        { label: '수령인', html: (o) => `<span class="td-main">${escapeHtml(o.receiver)}</span>` },
+        { label: '연락처', html: (o) => `<span class="num">${escapeHtml(formatPhone(o.mobile || o.phone))}</span>` },
+        { label: '주소', html: (o) => `<span style="white-space:normal;display:inline-block;max-width:300px">${escapeHtml(o.address)}</span>` },
+        { label: '제품', html: (o) => `<span class="td-main">${escapeHtml(model(o.productId))}</span> <span class="td-sub">× ${fmtNumber(o.qty)}</span>` },
+        { label: '상태', html: (o) => statusChip(o) },
+        { label: '', align: 'r', html: (o) => `<button class="btn sm" data-open="${escapeHtml(o.id)}">열기</button>` },
+      ],
+    });
+  }
+  let timer = null;
+  box.querySelector('[name=q]').addEventListener('input', (e) => { clearTimeout(timer); timer = setTimeout(() => { f.q = e.target.value; load(); }, 250); });
+  box.querySelector('.toolbar').addEventListener('change', (e) => { if (e.target.name in f) { f[e.target.name] = e.target.value; load(); } });
+  list.addEventListener('click', (e) => {
+    const tr = e.target.closest('tr');
+    if (!tr || !tr.closest('tbody')) return;
+    const id = tr.querySelector('[data-open]')?.dataset.open;
+    const o = rows.find((x) => x.id === id);
+    if (o) openOrderDetail(o, () => load());
+  });
+  box.querySelector('[name=q]').focus();
+  load();
+}
