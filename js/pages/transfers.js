@@ -19,6 +19,15 @@ const findWarehouse = (name) => {
   return list.find((w) => w.name === t) || list.find((w) => t.includes(w.name) || w.name.includes(t)) || null;
 };
 
+/** 모델코드(또는 제품ID)로 제품 찾기: 대소문자·하이픈·공백 무시, 사용 중인 제품 우선 */
+const compact = (v) => String(v || '').toUpperCase().replace(/[-_\s]/g, '');
+const productByCode = (code) => {
+  const c = compact(code);
+  if (!c) return null;
+  const hits = state.products.filter((p) => compact(p.groupId) === c || p.id === String(code).trim().toUpperCase());
+  return hits.find((p) => p.active !== 'N') || hits[0] || null;
+};
+
 /** 붙여넣은 글 → 경로별 품목 */
 function parseTransferText(text) {
   const groups = []; const errors = [];
@@ -62,6 +71,7 @@ export default {
         <p style="margin-top:0">경로 줄 다음에 품목을 한 줄씩 적으세요. 경로를 여러 번 쓰면 경로마다 따로 이동합니다.</p>
         <textarea class="input orders" data-bulk placeholder="석적>남도&#10;rps-390 10개&#10;rh-0810 10개&#10;&#10;교성>대천&#10;PHWG190 2개"></textarea>
         <div style="margin-top:8px"><button class="btn" data-bulkcheck>확인하기</button></div>
+        <datalist id="transfer-products">${state.products.filter((p) => p.active !== 'N' && p.groupId).map((p) => `<option value="${escapeHtml(p.groupId)}">${escapeHtml(p.name.slice(0, 50))}</option>`).join('')}</datalist>
         <div data-bulkresult></div>
       </div></div>
       <div data-history></div>`;
@@ -78,17 +88,52 @@ export default {
     const drawBulk = () => {
       const { groups, errors } = parsed;
       const stockAt = (pid, wid) => state.stock.find((x) => x.productId === pid && x.warehouseId === wid)?.qty || 0;
+      // 후보가 여러 개면 고르는 상자, 못 찾았으면 모델코드 입력 칸 (고른 뒤에도 다시 바꿀 수 있음)
+      const productCell = (it, g, gi, ii) => {
+        const key = `${gi}:${ii}`;
+        if (it.candidates) {
+          const opts = it.candidates.map((code) => {
+            const p = productByCode(code);
+            const off = !p || p.active === 'N';
+            const label = `${code}${p ? ` · ${g.from.name} 재고 ${fmtNumber(stockAt(p.id, g.from.id))}` : ''}${!p ? ' (제품 없음)' : p.active === 'N' ? ' (사용 중지)' : ''}`;
+            return `<option value="${escapeHtml(code)}" ${off ? 'disabled' : ''} ${it.product && p && it.product.id === p.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+          }).join('');
+          return `<span class="match ${it.product ? 'm-guess' : 'm-none'}">${it.product ? '직접 선택' : `후보 ${it.candidates.length}개 · 골라 주세요`}</span>
+            <select class="input" style="margin-top:4px;max-width:340px" data-pick="${key}" aria-label="후보 선택"><option value="">— 후보 선택 —</option>${opts}</select>`;
+        }
+        if (!it.product || it.typed) {
+          return `<span class="match ${it.product ? 'm-guess' : 'm-none'}">${it.product ? '직접 입력' : '못 찾음 · 모델코드를 입력해 주세요'}</span>
+            <div style="display:flex;gap:6px;align-items:center;margin-top:4px"><input class="input" style="max-width:220px" list="transfer-products" data-type="${key}" value="${escapeHtml(it.product ? it.product.groupId : '')}" placeholder="모델코드 입력" aria-label="모델코드 입력">
+            ${it.product ? `<span class="td-sub">${escapeHtml(it.product.name.slice(0, 40))}</span>` : ''}</div>`;
+        }
+        return `<span class="match ${it.method === '앞부분 일치' || /추정/.test(it.method) ? 'm-guess' : 'm-dict'}">${escapeHtml(it.method)}</span> <strong>${escapeHtml(it.product.groupId)}</strong>`;
+      };
       const bad = groups.reduce((a, g) => a + g.items.filter((it) => !it.product).length, 0);
       const short = groups.reduce((a, g) => a + g.items.filter((it) => it.product && stockAt(it.product.id, g.from.id) < it.qty).length, 0);
       bulkBox.innerHTML = `${errors.map((x) => `<div class="notice error">${escapeHtml(x)}</div>`).join('')}
         ${groups.map((g, gi) => `<h3 class="section-title">${escapeHtml(g.from.name)} → ${escapeHtml(g.to.name)} (${g.items.length}품목)</h3>
           <div class="table-wrap"><table class="data"><thead><tr><th>입력</th><th>찾은 제품</th><th class="r">${escapeHtml(g.from.name)} 재고</th><th class="r">수량</th></tr></thead><tbody>
-          ${g.items.map((it) => `<tr><td>${escapeHtml(it.text)}</td><td>${it.product ? `<span class="match ${it.method === '앞부분 일치' || /추정/.test(it.method) ? 'm-guess' : 'm-dict'}">${escapeHtml(it.method)}</span> <strong>${escapeHtml(it.product.groupId)}</strong>` : `<span class="match m-none">${it.candidates ? `후보: ${escapeHtml(it.candidates.join(', '))}` : '못 찾음'}</span>`}</td>
+          ${g.items.map((it, ii) => `<tr><td>${escapeHtml(it.text)}</td><td>${productCell(it, g, gi, ii)}</td>
             <td class="r num ${it.product && stockAt(it.product.id, g.from.id) < it.qty ? 'diff-neg' : ''}">${it.product ? fmtNumber(stockAt(it.product.id, g.from.id)) : '–'}</td><td class="r num">${fmtNumber(it.qty)}</td></tr>`).join('')}
           </tbody></table></div>`).join('')}
-        ${groups.length ? `<div class="actions-bar">${bad ? `<span class="chip danger">못 찾은 품목 ${bad}개</span>` : ''}${short ? `<span class="chip warn">재고 부족 ${short}개</span>` : ''}<span class="spacer"></span><button class="btn primary" data-bulkpost ${bad || errors.length ? 'disabled' : ''}>${groups.length}개 경로 이동 처리</button></div>` : ''}`;
+        ${groups.length ? `<div class="actions-bar">${bad ? `<span class="chip danger">제품을 정하지 않은 품목 ${bad}개 (후보를 고르거나 모델코드를 입력해 주세요)</span>` : ''}${short ? `<span class="chip warn">재고 부족 ${short}개</span>` : ''}<span class="spacer"></span><button class="btn primary" data-bulkpost ${bad || errors.length ? 'disabled' : ''}>${groups.length}개 경로 이동 처리</button></div>` : ''}`;
     };
     el.querySelector('[data-bulkcheck]').addEventListener('click', () => { parsed = parseTransferText(el.querySelector('[data-bulk]').value); drawBulk(); });
+    bulkBox.addEventListener('change', (e) => {
+      const t = e.target.closest('[data-pick], [data-type]');
+      if (!t || !parsed) return;
+      const [gi, ii] = (t.dataset.pick || t.dataset.type).split(':').map(Number);
+      const it = parsed.groups[gi]?.items[ii];
+      if (!it) return;
+      const p = t.value.trim() ? productByCode(t.value) : null;
+      if (t.dataset.type) {
+        it.typed = true;
+        if (t.value.trim() && (!p || p.active === 'N')) toast(`"${t.value.trim()}" ${p ? '제품은 사용 중지 상태입니다' : '모델코드를 찾을 수 없습니다'}. 목록에서 골라 주세요.`, 'error');
+      }
+      it.product = p && p.active !== 'N' ? p : null;
+      it.method = it.product ? '직접 선택' : it.method;
+      drawBulk();
+    });
     bulkBox.addEventListener('click', async (e) => {
       if (!e.target.closest('[data-bulkpost]')) return;
       e.target.disabled = true;

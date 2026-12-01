@@ -8,6 +8,7 @@ import { translateDetailed } from '../services/translateService.js';
 import { sheetsApi } from '../services/api.js';
 import { openModal } from '../components/modal.js';
 import { archiveStatus, previewArchive, archiveYear, archiveUrl, CELL_LIMIT } from '../services/archiveService.js';
+import { previewReset, resetRecords, CONFIRM_WORD } from '../services/resetService.js';
 
 export default {
   title: '시스템 설정',
@@ -48,6 +49,7 @@ export default {
         <div class="list-row"><div class="grow"><div class="td-main">데이터 새로고침</div><div class="td-sub">다른 사용자가 바꾼 내용을 다시 불러옵니다.</div></div><button class="btn" data-act="reload">새로고침</button></div>
         <div class="list-row"><div class="grow"><div class="td-main">구조 점검</div><div class="td-sub">빠진 시트를 추가하고 머리글이 설계와 같은지 확인합니다. 기존 데이터는 바꾸지 않습니다.</div></div><button class="btn" data-act="check">점검 실행</button></div>
         <div class="list-row"><div class="grow"><div class="td-main">백업</div><div class="td-sub">현재 데이터베이스의 사본을 내 드라이브에 만듭니다.</div></div><button class="btn" data-act="backup">사본 만들기</button></div>
+        <div class="list-row"><div class="grow"><div class="td-main">기록 초기화</div><div class="td-sub">시험으로 쌓인 거래·재고·주문·반품·검수·대여·자산 기록을 지우고 새로 시작합니다. 제품·제품사전·창고·상호·설정은 그대로 둡니다. 먼저 백업 사본을 만듭니다.</div></div><button class="btn danger" data-act="reset">기록 초기화…</button></div>
         <div class="list-row"><div class="grow"><div class="td-main">연결 해제</div><div class="td-sub">이 브라우저에서 데이터베이스 연결과 로그인을 해제합니다. 드라이브의 데이터는 그대로 남습니다.</div></div><button class="btn danger" data-act="disconnect">연결 해제</button></div>
         <div class="list-row"><div class="grow"><div class="td-main">OAuth 클라이언트 ID 다시 입력</div><div class="td-sub">Google Cloud 설정을 바꿨을 때 사용합니다.</div></div><button class="btn" data-act="client">다시 입력</button></div>
       </div></div>
@@ -156,6 +158,7 @@ export default {
           const copy = await backupDb();
           el.querySelector('[data-report]').innerHTML = `<div class="notice">백업을 만들었습니다: <a href="${escapeHtml(copy.webViewLink || '#')}" target="_blank" rel="noopener">${escapeHtml(copy.name)}</a></div>`;
         }
+        if (act === 'reset') await openResetDialog();
         if (act === 'disconnect') {
           if (await confirmDialog('이 브라우저에서 연결을 해제할까요?', { confirmLabel: '연결 해제', danger: true })) ctx.onDisconnect?.();
         }
@@ -170,3 +173,41 @@ export default {
     });
   },
 };
+
+/** 기록 초기화 창: 지울 것·남길 것을 보여 주고, 확인 글자를 입력해야 실행 */
+async function openResetDialog() {
+  const pv = await previewReset();
+  const row = (label, n, keep) => `<tr><td>${escapeHtml(label)}</td><td class="r num">${fmtNumber(n)}줄</td><td>${keep ? '<span class="chip ok">남김</span>' : (n ? '<span class="chip danger">지움</span>' : '<span class="chip mute">비어 있음</span>')}</td></tr>`;
+  const m = openModal({
+    title: '기록 초기화',
+    wide: true,
+    body: `<div class="notice warn" style="margin-top:0">지운 기록은 이 프로그램에서 되돌릴 수 없습니다. 시작하면 먼저 본 파일 전체를 <strong>백업 사본</strong>으로 드라이브에 저장하므로, 잘못 지웠을 때는 그 사본에서 찾을 수 있습니다.</div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>항목</th><th class="r">지금</th><th>처리</th></tr></thead><tbody>
+        ${pv.ledgers.length ? pv.ledgers.map((l) => row(`거래기록 (${l.sheet.slice(-4)}년)`, l.rows)).join('') : row('거래기록', 0)}
+        ${pv.clear.map((c) => row(c.label, c.rows)).join('')}
+        ${pv.keep.map((c) => row(c.label, c.rows, true)).join('')}
+      </tbody></table></div>
+      <ul class="td-sub" style="line-height:1.8;padding-left:18px">
+        <li>모든 제품의 재고가 0이 됩니다. 실제 사용을 시작하려면 <strong>기초재고를 입고</strong>(또는 재고조정)해 주세요. 넣지 않으면 출고 때 마이너스 재고 확인 창이 뜹니다.</li>
+        <li>예전 엑셀에서 가져온 반품/교환 리스트도 함께 지워집니다. 필요하면 초기화 뒤 반품/교환 화면에서 다시 가져오세요.</li>
+        <li>대여 장비 목록과 장비 상태(고장·수리필요 등)는 그대로이고, 대여 중이던 장비는 모두 "대여 가능"으로 보입니다.</li>
+        <li>거래·주문·반품 번호는 0부터 다시 시작하지 않고 이어서 발급됩니다 (이미 붙인 라벨·백업과 겹치지 않게).</li>
+        ${pv.archives.length ? `<li>연도별 보관 파일(${pv.archives.map((a) => `${a.year}년`).join(', ')})은 드라이브에 그대로 두고 연결만 끊습니다. 초기화 뒤에는 그 연도 거래가 거래 내역·통계에 나오지 않습니다.</li>` : ''}
+        <li>몇십 초 걸릴 수 있습니다. 다른 직원이 입출고하지 않을 때 하고, 끝나면 다른 직원은 화면을 새로고침해 주세요.</li>
+      </ul>
+      <label class="field" style="max-width:360px"><span>계속하려면 <strong>${escapeHtml(CONFIRM_WORD)}</strong>를 입력하세요</span><input class="input" data-reset-word autocomplete="off" placeholder="${escapeHtml(CONFIRM_WORD)}"></label>
+      <div data-steps style="margin-top:10px"></div>`,
+    actions: [{ label: '취소' }, {
+      label: '백업하고 기록 지우기', variant: 'danger',
+      async onClick({ body }) {
+        const word = body.querySelector('[data-reset-word]').value;
+        if (word.trim() !== CONFIRM_WORD) throw new Error(`확인 칸에 "${CONFIRM_WORD}"를 정확히 입력해 주세요.`);
+        const steps = body.querySelector('[data-steps]');
+        const res = await resetRecords(word, (msg) => { steps.innerHTML += `<div class="td-sub">✓ ${escapeHtml(msg)}</div>`; });
+        toast(`기록을 초기화했습니다 (거래기록 ${fmtNumber(res.before.ledgerRows)}줄 등). 백업: ${res.backup?.name || ''}`, 'success');
+        return true;
+      },
+    }],
+  });
+  return m;
+}

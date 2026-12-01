@@ -443,6 +443,9 @@ body.scanning { overflow: hidden; }
 dialog.m-picker-dlg .input { font-size: 16px; }
 /* 주문 상세: 주소는 넓게 두 줄까지 (마우스를 올리면 전체) */
 .addr-cell { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; min-width: 220px; max-width: 340px; line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
+/* 칸 자체에도 폭을 줌: 다른 칸이 길어도 주소 칸이 좁아져 한 단어씩 줄바꿈되지 않게 */
+table.data th.col-addr, table.data td.col-addr { white-space: normal; min-width: 260px; width: 30%; }
+table.data td.col-addr .addr-cell { min-width: 260px; max-width: 420px; }
 /* 모바일 입고: 파레트 계산기 */
 .m-calc { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .m-parts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }

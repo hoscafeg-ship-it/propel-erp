@@ -121,6 +121,7 @@ async function handle(url, opts = {}) {
         if (r.addSheet) { f.sheets.set(r.addSheet.properties.title, []); sheetIdOf(f, r.addSheet.properties.title); }
         else if (r.deleteSheet) { const t = titleOfId(f, r.deleteSheet.sheetId); f.sheets.delete(t); f.ids.delete(t); }
         else if (r.deleteDimension) { const d = r.deleteDimension.range; const rows = f.sheets.get(titleOfId(f, d.sheetId)); rows.splice(d.startIndex, d.endIndex - d.startIndex); }
+        else if (r.updateCells && !r.updateCells.rows) { const g = r.updateCells.range; const rows = f.sheets.get(titleOfId(f, g.sheetId)); for (let i = g.startRowIndex; i < Math.min(g.endRowIndex, rows.length); i += 1) rows[i] = []; } // 값 지우기 (기록 초기화)
         else if (r.updateSheetProperties) { const pr = r.updateSheetProperties.properties; const old = titleOfId(f, pr.sheetId); const rows = f.sheets.get(old); f.sheets.delete(old); f.ids.delete(old); f.sheets.set(pr.title, rows); f.ids.set(pr.title, pr.sheetId); }
         else throw Object.assign(new Error(`데모에서 지원하지 않는 구조 변경: ${Object.keys(r)[0]}`), { status: 400 });
       });
