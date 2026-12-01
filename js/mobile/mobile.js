@@ -21,6 +21,10 @@ const LAST = 'propel.m.';
 const remember = (k, v) => { try { localStorage.setItem(LAST + k, v); } catch { /* 무시 */ } };
 const recall = (k, d = '') => { try { return localStorage.getItem(LAST + k) || d; } catch { return d; } };
 
+/** 최근에 담은 제품 (기기마다 기억, 최대 20개) */
+const recentIds = () => { try { return JSON.parse(localStorage.getItem(`${LAST}recent`) || '[]'); } catch { return []; } };
+const pushRecent = (ids) => { try { const r = [...ids, ...recentIds().filter((x) => !ids.includes(x))].slice(0, 20); localStorage.setItem(`${LAST}recent`, JSON.stringify(r)); } catch { /* 무시 */ } };
+
 /** 바코드·모델코드·상품명으로 제품 찾기 (스캔 결과용) */
 function findByCode(code) {
   const c = String(code || '').trim();
@@ -63,7 +67,9 @@ export function renderMobile(root, { onPc, onSignOut }) {
       </nav>
     </div>`;
   const main = root.querySelector('[data-main]');
-  const carts = { in: { items: [], req: uuid() }, out: { items: [], req: uuid() } };
+  const loadCarts = () => { try { const c = JSON.parse(localStorage.getItem(`${LAST}carts`) || 'null'); if (c?.in && c?.out) return c; } catch { /* 무시 */ } return null; };
+  const carts = loadCarts() || { in: { items: [], req: uuid() }, out: { items: [], req: uuid() } };
+  const saveCarts = () => { try { localStorage.setItem(`${LAST}carts`, JSON.stringify(carts)); } catch { /* 무시 */ } };
   let lookupText = '';
 
   const show = () => {
@@ -162,7 +168,8 @@ export function renderMobile(root, { onPc, onSignOut }) {
         ${isOut ? `<label><span>상호 *</span><select class="input" data-f="company"><option value="">상호 선택</option>${(state.codes.COMPANY || []).filter((c) => c.active !== 'N').map((c) => `<option value="${escapeHtml(c.code)}" ${c.code === recall('out.company') ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}</select></label>` : ''}
         <label><span>${isOut ? '주문번호' : '참조번호'} (선택)</span><input class="input" data-f="ref" value="${escapeHtml(cart.ref || '')}" placeholder="${isOut ? '주문번호' : '발주번호 등'}"></label>
       </div>
-      <div class="m-search"><input class="input" type="search" data-q placeholder="제품 검색해서 담기"><button type="button" class="btn primary" data-scan>📷 연속 스캔</button></div>
+      <div class="m-pick-row"><button type="button" class="btn big" data-pick>📋 목록에서 고르기</button><button type="button" class="btn primary big" data-scan>📷 연속 스캔</button></div>
+      <div class="m-search"><input class="input" type="search" data-q placeholder="또는 모델코드·제품명 검색해서 담기"></div>
       <div data-sugg></div>
       <div data-cart></div>
     </div>
@@ -173,6 +180,7 @@ export function renderMobile(root, { onPc, onSignOut }) {
     const add = (p, n = 1) => {
       const it = cart.items.find((x) => x.productId === p.id);
       if (it) it.qty += n; else cart.items.unshift({ productId: p.id, qty: n });
+      pushRecent([p.id]);
       drawCart();
       return `${p.groupId} (${cart.items.find((x) => x.productId === p.id).qty}개)`;
     };
@@ -181,12 +189,18 @@ export function renderMobile(root, { onPc, onSignOut }) {
       const total = cart.items.reduce((a, x) => a + x.qty, 0);
       main.querySelector('[data-cart]').innerHTML = cart.items.length ? cart.items.map((x, i) => {
         const p = state.products.find((q) => q.id === x.productId); const st = map.get(x.productId)?.byWarehouse?.[w] || 0;
-        const short = isOut && st < x.qty;
-        return `<div class="m-card m-item"><div class="m-row"><b class="m-model">${escapeHtml(p?.groupId || '')}</b><button type="button" class="m-x" data-del="${i}" aria-label="빼기">✕</button></div>
+        const parts = x.parts || []; const short = isOut && st < x.qty;
+        const calc = !isOut ? `<div class="m-calc">
+            ${parts.length ? `<div class="m-parts">${parts.map((n, j) => `<span class="m-part">${j + 1}번 <b>${fmtNumber(n)}</b><button type="button" data-delpart="${i}:${j}" aria-label="${j + 1}번 빼기">✕</button></span>`).join('')}</div>` : ''}
+            <form class="m-calc-row" data-partform="${i}"><input class="input" type="number" inputmode="numeric" min="1" placeholder="파레트 수량" data-partin="${i}"><button type="submit" class="btn primary">＋ 더하기</button></form>
+            ${parts.length ? `<div class="m-sum">파레트 ${parts.length}개 · 합계 <b>${fmtNumber(x.qty)}</b>개</div>` : '<div class="td-sub">파레트마다 수량을 넣고 더하기 → 합계가 입고 수량이 됩니다</div>'}
+          </div>` : '';
+        return `<div class="m-card m-item" data-pid="${escapeHtml(x.productId)}"><div class="m-row"><b class="m-model">${escapeHtml(p?.groupId || '')}</b><span class="m-row" style="gap:4px"><b class="m-total">${fmtNumber(x.qty)}<small>개</small></b><button type="button" class="m-x" data-del="${i}" aria-label="빼기">✕</button></span></div>
           <div class="m-name">${escapeHtml(p?.name || '')}</div>
-          <div class="m-row"><span class="td-sub ${short ? 'neg' : ''}">${escapeHtml(whName(w))} 재고 ${fmtNumber(st)}${short ? ' · 모자람' : ''}</span>
-            <span class="m-qty"><button type="button" data-dec="${i}">−</button><input type="number" inputmode="numeric" min="1" value="${x.qty}" data-qty="${i}"><button type="button" data-inc="${i}">＋</button></span></div></div>`;
-      }).join('') : `<div class="m-empty">담은 제품이 없습니다.<br><b>📷 연속 스캔</b>으로 찍을 때마다 1개씩 담깁니다.</div>`;
+          <div class="m-row"><span class="td-sub ${short ? 'neg' : ''}">${escapeHtml(whName(w))} 재고 ${fmtNumber(st)}${short ? ' · 모자람' : ''}${!isOut ? ` → 입고 후 ${fmtNumber(st + x.qty)}` : ''}</span>
+            ${parts.length ? '' : `<span class="m-qty"><button type="button" data-dec="${i}">−</button><input type="number" inputmode="numeric" min="1" value="${x.qty}" data-qty="${i}"><button type="button" data-inc="${i}">＋</button></span>`}</div>${calc}</div>`;
+      }).join('') : `<div class="m-empty">담은 제품이 없습니다.<br>${isOut ? '' : '파레트별로 세려면 제품을 담은 뒤 카드의 <b>파레트 수량 → ＋ 더하기</b>를 쓰세요.<br>'}<b>📋 목록</b>이나 <b>📷 연속 스캔</b>으로 담으세요.</div>`;
+      saveCarts();
       const btn = main.querySelector('[data-submit]');
       btn.textContent = cart.items.length ? `${cart.items.length}품목 · ${fmtNumber(total)}개 ${label} 처리` : `${label}할 제품을 담으세요`;
       btn.disabled = !cart.items.length;
@@ -206,7 +220,24 @@ export function renderMobile(root, { onPc, onSignOut }) {
       add(state.products.find((p) => p.id === b.dataset.add));
       sugg.innerHTML = ''; main.querySelector('[data-q]').value = '';
     });
+    const focusPart = (pid) => setTimeout(() => { const card = main.querySelector(`.m-item[data-pid="${CSS.escape(pid)}"] [data-partin]`); card?.focus(); }, 0);
+    main.querySelector('[data-cart]').addEventListener('submit', (e) => {
+      const form = e.target.closest('[data-partform]'); if (!form) return;
+      e.preventDefault();
+      const it = cart.items[Number(form.dataset.partform)];
+      const n = Math.floor(Number(form.querySelector('[data-partin]').value) || 0);
+      if (n <= 0) { toast('파레트 수량을 넣어 주세요.', 'error'); return; }
+      if (!it.parts || !it.parts.length) it.parts = [];
+      it.parts.push(n); it.qty = it.parts.reduce((a, b) => a + b, 0);
+      drawCart(); focusPart(it.productId);
+    });
     main.querySelector('[data-cart]').addEventListener('click', (e) => {
+      const dp = e.target.closest('[data-delpart]');
+      if (dp) {
+        const [ii, jj] = dp.dataset.delpart.split(':').map(Number); const it = cart.items[ii];
+        it.parts.splice(jj, 1); it.qty = it.parts.length ? it.parts.reduce((a, b) => a + b, 0) : 1; if (!it.parts.length) delete it.parts;
+        drawCart(); return;
+      }
       const i = (k) => Number(e.target.closest(`[data-${k}]`)?.dataset[k]);
       if (e.target.closest('[data-del]')) { cart.items.splice(i('del'), 1); drawCart(); }
       if (e.target.closest('[data-inc]')) { cart.items[i('inc')].qty += 1; drawCart(); }
@@ -216,6 +247,10 @@ export function renderMobile(root, { onPc, onSignOut }) {
     main.querySelector('[data-scan]').addEventListener('click', () => openScanner({
       title: `${label} 스캔 (찍을 때마다 1개)`, continuous: true,
       onCode: (code) => { const p = findByCode(code); if (!p) { toast(`찾지 못했습니다: ${code}`, 'error'); return { ok: false, text: `못 찾음: ${code}` }; } return add(p); },
+    }));
+    main.querySelector('[data-pick]').addEventListener('click', () => openPicker({
+      warehouseId: get('wh').value, onlyStock: isOut, label,
+      onDone: (picked) => { picked.forEach(({ productId, qty }) => add(state.products.find((p) => p.id === productId), qty)); },
     }));
     main.querySelector('[data-submit]').addEventListener('click', async (e) => {
       if (isOut && !get('company').value) { toast('상호를 선택해 주세요.', 'error'); return; }
@@ -227,8 +262,68 @@ export function renderMobile(root, { onPc, onSignOut }) {
         }));
         toast(`${label} 처리했습니다 (${res.txnId}, ${cart.items.length}품목).`, 'success');
         carts[kind] = { items: [], req: uuid() };
+        saveCarts();
         drawMove(kind);
       } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+    });
+  }
+
+  // ---------- 목록에서 제품 고르기 (검색·브랜드·분류·재고 있는 것만, 최근 담은 제품 먼저) ----------
+  function openPicker({ warehouseId, onlyStock, label, onDone }) {
+    const map = stockByProduct();
+    const sel = new Map(); // 제품ID → 수량
+    const f = { q: '', brand: '', cat: '', stock: onlyStock };
+    const used = (k) => [...new Set(state.products.filter((p) => p.active !== 'N').map((p) => p[k]).filter(Boolean))];
+    const opts = (group, list, v) => list.map((c) => ({ c, n: codeName(group, c) })).sort((a, b) => a.n.localeCompare(b.n)).map(({ c, n }) => `<option value="${escapeHtml(c)}" ${c === v ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('');
+    const m = openModal({
+      title: `${label}할 제품 고르기`,
+      body: `<div class="m-picker">
+        <input class="input" type="search" data-pq placeholder="모델코드·제품명">
+        <div class="m-form" style="margin:8px 0">
+          <label><span>브랜드</span><select class="input" data-pb><option value="">전체</option>${opts('BRAND', used('brandCode'), '')}</select></label>
+          <label><span>분류</span><select class="input" data-pc><option value="">전체</option>${opts('CATEGORY', used('categoryCode'), '')}</select></label>
+        </div>
+        <label class="td-sub" style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" data-ps ${onlyStock ? 'checked' : ''}> ${escapeHtml(whName(warehouseId))}에 재고 있는 것만</label>
+        <div data-plist></div></div>`,
+      actions: [{ label: '취소' }, {
+        label: '담기', variant: 'primary',
+        onClick: () => { const picked = [...sel.entries()].filter(([, q]) => q > 0).map(([productId, qty]) => ({ productId, qty })); if (!picked.length) throw new Error('제품을 눌러 고르세요.'); onDone(picked); toast(`${picked.length}품목을 담았습니다.`, 'success'); return true; },
+      }],
+    });
+    m.dialog.classList.add('m-picker-dlg');
+    const okBtn = [...m.dialog.querySelectorAll('.modal-foot button')].pop();
+    let limit = 60;
+    const row = (p) => {
+      const st = map.get(p.id)?.byWarehouse?.[warehouseId] || 0; const q = sel.get(p.id) || 0;
+      return `<div class="m-prow ${q ? 'on' : ''}" data-pp="${escapeHtml(p.id)}"><div class="m-ptxt"><b>${escapeHtml(p.groupId || '')}</b><span>${escapeHtml(p.name)}</span><small class="${st <= 0 ? 'neg' : ''}">재고 ${fmtNumber(st)}</small></div>
+        ${q ? `<span class="m-qty sm"><button type="button" data-pdec="${escapeHtml(p.id)}">−</button><b>${q}</b><button type="button" data-pinc="${escapeHtml(p.id)}">＋</button></span>` : '<span class="m-plus">＋</span>'}</div>`;
+    };
+    const draw = () => {
+      const q = f.q.trim().toLowerCase();
+      const list = state.products.filter((p) => p.active !== 'N' && (!f.brand || p.brandCode === f.brand) && (!f.cat || p.categoryCode === f.cat)
+        && (!f.stock || (map.get(p.id)?.byWarehouse?.[warehouseId] || 0) > 0 || sel.has(p.id))
+        && (!q || [p.groupId, p.name, p.barcode].some((v) => String(v || '').toLowerCase().includes(q))))
+        .sort((a, b) => String(a.groupId).localeCompare(String(b.groupId)));
+      const rec = !q && !f.brand && !f.cat ? recentIds().map((id) => list.find((p) => p.id === id)).filter(Boolean).slice(0, 8) : [];
+      const rest = list.filter((p) => !rec.includes(p));
+      m.body.querySelector('[data-plist]').innerHTML = `${rec.length ? `<div class="m-psec">최근에 담은 제품</div>${rec.map(row).join('')}<div class="m-psec">전체 (${fmtNumber(rest.length)})</div>` : `<div class="m-psec">${fmtNumber(list.length)}개</div>`}
+        ${rest.slice(0, limit).map(row).join('') || '<div class="m-empty">맞는 제품이 없습니다.</div>'}
+        ${rest.length > limit ? `<button type="button" class="btn big" data-more style="width:100%;margin-top:8px">더 보기 (${fmtNumber(rest.length - limit)}개 남음)</button>` : ''}`;
+      const n = [...sel.values()].filter((x) => x > 0).length; const tot = [...sel.values()].reduce((a, b) => a + b, 0);
+      okBtn.textContent = n ? `${n}품목 · ${fmtNumber(tot)}개 담기` : '담기';
+    };
+    draw();
+    let t = null;
+    m.body.querySelector('[data-pq]').addEventListener('input', (e) => { f.q = e.target.value; limit = 60; clearTimeout(t); t = setTimeout(draw, 150); });
+    m.body.querySelector('[data-pb]').addEventListener('change', (e) => { f.brand = e.target.value; limit = 60; draw(); });
+    m.body.querySelector('[data-pc]').addEventListener('change', (e) => { f.cat = e.target.value; limit = 60; draw(); });
+    m.body.querySelector('[data-ps]').addEventListener('change', (e) => { f.stock = e.target.checked; limit = 60; draw(); });
+    m.body.querySelector('[data-plist]').addEventListener('click', (e) => {
+      if (e.target.closest('[data-more]')) { limit += 60; draw(); return; }
+      const inc = e.target.closest('[data-pinc]'); const dec = e.target.closest('[data-pdec]');
+      if (inc) { sel.set(inc.dataset.pinc, (sel.get(inc.dataset.pinc) || 0) + 1); draw(); return; }
+      if (dec) { const v = (sel.get(dec.dataset.pdec) || 0) - 1; if (v > 0) sel.set(dec.dataset.pdec, v); else sel.delete(dec.dataset.pdec); draw(); return; }
+      const r = e.target.closest('[data-pp]'); if (r) { sel.set(r.dataset.pp, (sel.get(r.dataset.pp) || 0) + 1); draw(); }
     });
   }
 

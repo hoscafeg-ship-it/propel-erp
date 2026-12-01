@@ -165,7 +165,7 @@ export function renderOrderSearch(box) {
         { label: '상호 · 경로', html: (o) => `<span class="chip info">${escapeHtml(codeName('COMPANY', o.companyCode))}</span><div class="td-sub">${escapeHtml(o.channel)}</div>` },
         { label: '수령인', html: (o) => `<span class="td-main">${escapeHtml(o.receiver)}</span>` },
         { label: '연락처', html: (o) => `<span class="num">${escapeHtml(formatPhone(o.mobile || o.phone))}</span>` },
-        { label: '주소', html: (o) => `<span style="white-space:normal;display:inline-block;max-width:300px">${escapeHtml(o.address)}</span>` },
+        { label: '주소', html: (o) => `<span class="addr-cell" title="${escapeHtml(o.address)}">${escapeHtml(o.address)}</span>` },
         { label: '주문번호', html: (o) => `<span class="td-sub">${escapeHtml(o.orderNo || '–')}</span>${dupN(o) > 1 ? `<div><span class="chip danger" title="같은 주문번호가 ${dupN(o)}번 출고됨 (취소한 출고 제외). 하나를 열어 '이 주문 출고 취소'로 정리하세요.">중복 출고? ${dupN(o)}번</span></div>` : ''}` },
         { label: '제품', html: (o) => `<span class="td-main">${escapeHtml(model(o.productId))}</span> <span class="td-sub">× ${fmtNumber(o.qty)}</span>` },
         { label: '상태', html: (o) => statusChip(o) },
