@@ -334,16 +334,17 @@ function renderEntry(box, isIn) {
   }
   box.querySelector('[data-lines]').append(editor.el);
   get('wh').addEventListener('change', () => editor.refresh());
-  // 발주 제안에서 넘어온 초안
+  // 발주 제안·하역일정에서 넘어온 초안
   const draft = state.draft;
   if (draft && draft.tab === (isIn ? 'in' : 'out')) {
     state.draft = null;
     get('type').value = draft.type;
     get('memo').value = draft.memo || '';
+    if (draft.warehouseId && [...get('wh').options].some((o) => o.value === draft.warehouseId)) { get('wh').value = draft.warehouseId; }
     draft.items.forEach((i) => editor.add(i.productId, i.qty));
     const n = document.createElement('div');
     n.className = 'notice warn';
-    n.textContent = `발주 제안에서 ${draft.items.length}품목을 가져왔습니다. 실제로 물건이 들어왔을 때 수량을 확인하고 "입고 처리"를 누르세요.`;
+    n.textContent = `${draft.from || '발주 제안'}에서 ${draft.items.length}품목을 가져왔습니다. 실제로 물건이 들어왔을 때 수량을 확인하고 "입고 처리"를 누르세요.`;
     box.querySelector('.card-body').prepend(n);
   }
   let requestId = uuid();

@@ -205,7 +205,7 @@ export const SEED = {
     ['TXN_TYPE', 'CNV_TO_ASSET', '자산 전환', 41], ['TXN_TYPE', 'CNV_FROM_ASSET', '자산에서 복귀', 42],
     ['TXN_TYPE', 'CXL', '취소 역거래', 51],
     ['ADJ_REASON', 'AR01', '실사 차이', 1], ['ADJ_REASON', 'AR02', '파손', 2], ['ADJ_REASON', 'AR03', '분실', 3],
-    ['ADJ_REASON', 'AR04', '오입력 정정', 4], ['ADJ_REASON', 'AR99', '기타', 99],
+    ['ADJ_REASON', 'AR04', '오입력 정정', 4], ['ADJ_REASON', 'AR05', '기초재고', 5], ['ADJ_REASON', 'AR99', '기타', 99],
     ['ASSET_STATUS', 'NEW', '새제품', 1], ['ASSET_STATUS', 'REFURB', '리퍼', 2], ['ASSET_STATUS', 'USED', '중고', 3],
     ['ASSET_STATUS', 'DISPLAY', '전시', 4], ['ASSET_STATUS', 'DISPOSED', '폐기', 5], ['ASSET_STATUS', 'SAMPLE', '샘플', 6],
     ['ASSET_STATUS', 'MISSING_PART', '부품 빠짐', 7], ['ASSET_STATUS', 'ETC', '기타', 99],
@@ -237,5 +237,8 @@ export const SEED = {
     ['발주리드타임', '14', '발주 후 입고까지 걸리는 일수 (발주 제안 계산용)'],
     ['발주커버일', '30', '한 번 발주로 버틸 일수 (발주 제안 계산용)'],
     ['LOCK', '', '동시 작업 잠금 (수정 금지)'],
+    ['마지막백업일시', '', '백업 사본을 마지막으로 만든 시각 (대시보드 백업 알림용)'],
+    ['하역일정파일', '', '하역일정 엑셀 파일 (드라이브 파일ID|이름). 하역일정 화면에서 연결'],
+    ['Google API 키 (파일 선택용)', '', '드라이브 파일 고르기 창(Google Picker)에 쓰는 API 키'],
   ],
 };

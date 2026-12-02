@@ -3,13 +3,14 @@ import { state } from '../core/state.js';
 import { escapeHtml, fmtNumber, shortDateTime } from '../utils/formatter.js';
 import { lowStockProducts, warehouseTotals, totalStock, negativeStock } from '../services/inventoryService.js';
 import { ledgerSummary, ledgerBetween, groupByTxn } from '../services/transactionService.js';
-import { openModal } from '../components/modal.js';
+import { openModal, toast } from '../components/modal.js';
+import { linkedFile, openDriveBook, sheetDate, newSheetNames } from '../services/unloadingService.js';
 import { navigate } from '../core/router.js';
 import { dateString } from '../utils/formatter.js';
 import { openTxnDetail, aggregateDaily, openDayProduct } from './transactions.js';
 import { rmaCounts, loadInspections } from '../services/rmaService.js';
 import { rentalFleet } from '../services/rentalService.js';
-import { codeName } from '../services/dbService.js';
+import { codeName, backupStatus, backupDb, BACKUP_REMIND_DAYS } from '../services/dbService.js';
 import { lineChart, barList } from '../components/chart.js';
 
 function openLowPopup() {
@@ -60,6 +61,8 @@ export default {
 
     el.innerHTML = `
       <div class="page-head"><div><h2>대시보드</h2><p>${escapeHtml(state.db?.title || '')} · ${state.loadedAt ? `${state.loadedAt.toLocaleTimeString('ko-KR')} 기준` : ''}</p></div></div>
+      <div data-backup></div>
+      <div data-unload></div>
       <div class="kpis">
         <div class="card kpi click" data-go="#/inventory" title="재고관리로 이동"><div class="label">총 재고 수량</div><div class="value num">${fmtNumber(totalStock())}</div><div class="sub">일반재고, 전체 창고 합계</div></div>
         <div class="card kpi click" data-go="#/products" title="제품관리로 이동"><div class="label">전체 제품 수</div><div class="value num">${fmtNumber(activeProducts.length)}</div><div class="sub">사용 중 · 중지 ${fmtNumber(state.products.length - activeProducts.length)}</div></div>
@@ -81,6 +84,34 @@ export default {
             ${s.baseLow ? '<span class="chip warn">기준창고 부족</span>' : ''}</div>`).join('')
     : '<div class="empty"><strong>부족한 제품이 없습니다</strong>안전재고를 설정한 제품만 판정합니다.</div>'}</div></div>
       </div>`;
+    // 백업 알림: 마지막 백업 후 일정 기간이 지나면 표시 (바로 백업할 수 있게)
+    const drawBackup = () => {
+      const b = backupStatus();
+      const box = el.querySelector('[data-backup]');
+      box.innerHTML = b.due ? `<div class="notice warn" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <span style="flex:1;min-width:240px">${b.last ? `마지막 백업이 <strong>${fmtNumber(b.days)}일 전</strong>(${escapeHtml(b.last.slice(0, 16))})입니다.` : '아직 백업 사본을 만든 적이 없습니다.'} ${BACKUP_REMIND_DAYS}일에 한 번은 백업해 두는 것을 권합니다.</span>
+        <button class="btn sm" data-backup-now>지금 백업</button></div>` : '';
+    };
+    drawBackup();
+    // 하역 예정: 연결된 하역일정 파일의 시트 이름(날짜)으로 오늘 이후 일정 (시트 목록만 읽음)
+    if (!state.demo && linkedFile()) {
+      openDriveBook().then((b) => {
+        const box = el.querySelector('[data-unload]'); if (!box) return;
+        const today = dateString();
+        const up = b.sheets.filter((x) => !x.hidden && sheetDate(x.name) >= today).sort((x, y) => sheetDate(x.name).localeCompare(sheetDate(y.name)));
+        const fresh = newSheetNames(b.info.id, b.sheets).length;
+        if (!up.length && !fresh) return;
+        box.innerHTML = `<div class="notice" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><strong>하역 예정</strong>
+          ${up.slice(0, 3).map((x) => `<a href="#/unloading?sheet=${encodeURIComponent(x.name)}">${escapeHtml(sheetDate(x.name).slice(5).replace('-', '/'))} ${escapeHtml(x.name.replace(/^\d{6}_?/, '').slice(0, 24))}</a>`).join(' · ') || '<span class="td-sub">오늘 이후 일정 없음</span>'}
+          ${fresh ? `<span class="chip info">새 일정 ${fresh}</span>` : ''}<span class="spacer"></span><a href="#/unloading">하역일정 보기</a></div>`;
+      }).catch((e) => console.warn('대시보드 하역 예정 표시 실패 (하역일정 화면에서 확인)', e));
+    }
+    el.querySelector('[data-backup]').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-backup-now]'); if (!btn) return;
+      btn.disabled = true; btn.textContent = '백업하는 중…';
+      try { const copy = await backupDb(); toast(`백업을 만들었습니다: ${copy.name}`, 'success'); drawBackup(); }
+      catch (err) { toast(err.message, 'error'); btn.disabled = false; btn.textContent = '지금 백업'; }
+    });
 
     Promise.all([rmaCounts(), loadInspections(), rentalFleet()]).then(([rc, insp, fleet]) => {
       const open = { length: rc.open };

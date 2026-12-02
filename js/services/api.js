@@ -147,7 +147,42 @@ export const driveApi = {
   copy(id, name, appProperties) {
     return request(`${GOOGLE.driveBase}/${id}/copy?fields=id,name,webViewLink`, { method: 'POST', body: JSON.stringify({ name, appProperties }) });
   },
+  /** 파일 정보 (수정 시각·크기만 가볍게 확인할 때) */
+  fileInfo(id) {
+    return request(`${GOOGLE.driveBase}/${encodeURIComponent(id)}?fields=id,name,size,modifiedTime,mimeType,webViewLink&supportsAllDrives=true`);
+  },
+  /** 파일의 start ~ end-1 바이트만 받기 (큰 엑셀에서 사진을 건너뛰고 표만 읽을 때) */
+  readRange(id, start, end) {
+    return requestRange(`${GOOGLE.driveBase}/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, start, end);
+  },
 };
+
+/** 범위 다운로드. 서버가 범위를 무시하고 파일 전체를 보내려 하면 받지 않고 멈춤 (100MB를 통째로 받지 않게) */
+async function requestRange(url, start, end, attempt = 0) {
+  const token = await getToken();
+  const ctrl = new AbortController();
+  let res;
+  try {
+    res = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Range: `bytes=${start}-${end - 1}` }, signal: ctrl.signal });
+  } catch {
+    throw new ApiError('network', 'Google 서버에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.');
+  }
+  if (res.status === 401 && attempt === 0) { invalidateToken(); return requestRange(url, start, end, 1); }
+  if ((res.status === 429 || res.status >= 500) && attempt < 2) { await sleep(1000 * (attempt + 1)); return requestRange(url, start, end, attempt + 1); }
+  if (res.status === 200) {
+    const len = Number(res.headers.get('Content-Length') || 0);
+    if (!len || len > end - start + 1024) {
+      ctrl.abort();
+      throw new ApiError('http', '구글 드라이브가 파일 일부만 받기를 지원하지 않아 읽지 않았습니다 (파일 전체를 받으면 너무 큽니다).', 200);
+    }
+  } else if (res.status !== 206) {
+    let detail = '';
+    try { detail = (await res.json()).error?.message || ''; } catch { /* 오류 본문이 없을 수 있음 */ }
+    const base = STATUS_MESSAGE[res.status] || `Google API 오류가 발생했습니다 (${res.status}).`;
+    throw new ApiError(res.status === 401 ? 'auth' : 'http', detail ? `${base} [${detail}]` : base, res.status);
+  }
+  return res.arrayBuffer();
+}
 
 // ---------- 표(시트) 단위 읽기/쓰기 ----------
 const rangeOf = (sheet, from = 2, to = '') => `${quote(sheet)}!A${from}:${colLetter(columnsOf(sheet).length)}${to}`;

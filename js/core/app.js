@@ -25,6 +25,7 @@ import dictionary from '../pages/dictionary.js';
 import returns from '../pages/returns.js';
 import inspections from '../pages/inspections.js';
 import rentals from '../pages/rentals.js';
+import unloading from '../pages/unloading.js';
 
 const root = document.getElementById('app');
 
@@ -42,6 +43,7 @@ defineRoute('/dictionary', dictionary);
 defineRoute('/returns', returns);
 defineRoute('/inspections', inspections);
 defineRoute('/rentals', rentals);
+defineRoute('/unloading', unloading);
 defineRoute('/settings', {
   title: settings.title,
   render: (el, params) => settings.render(el, params, {

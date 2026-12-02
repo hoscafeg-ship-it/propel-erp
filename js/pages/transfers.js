@@ -28,6 +28,9 @@ const productByCode = (code) => {
   return hits.find((p) => p.active !== 'N') || hits[0] || null;
 };
 
+/** 품목 구성 요약값 (같은 품목·수량이면 같은 값): 고른 제품을 바꾼 뒤 다시 보내면 새 요청이 되게 */
+const shortHash = (t) => { let h = 5381; for (let i = 0; i < t.length; i += 1) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36); };
+
 /** 붙여넣은 글 → 경로별 품목 */
 function parseTransferText(text) {
   const groups = []; const errors = [];
@@ -84,6 +87,9 @@ export default {
     el.querySelector('[data-clear]').addEventListener('click', () => editor.clear());
     // ---------- 일괄 등록 ----------
     let parsed = null;
+    // 재전송 방지: 같은 글을 다시 확인해도 같은 요청 번호를 써서, 저장 직후 연결이 끊겨 다시 눌러도
+    // 이미 기록된 경로는 한 번만 처리됨 (성공하면 새 번호)
+    let bulkBatch = uuid(); let bulkText = null;
     const bulkBox = el.querySelector('[data-bulkresult]');
     const drawBulk = () => {
       const { groups, errors } = parsed;
@@ -118,7 +124,12 @@ export default {
           </tbody></table></div>`).join('')}
         ${groups.length ? `<div class="actions-bar">${bad ? `<span class="chip danger">제품을 정하지 않은 품목 ${bad}개 (후보를 고르거나 모델코드를 입력해 주세요)</span>` : ''}${short ? `<span class="chip warn">재고 부족 ${short}개</span>` : ''}<span class="spacer"></span><button class="btn primary" data-bulkpost ${bad || errors.length ? 'disabled' : ''}>${groups.length}개 경로 이동 처리</button></div>` : ''}`;
     };
-    el.querySelector('[data-bulkcheck]').addEventListener('click', () => { parsed = parseTransferText(el.querySelector('[data-bulk]').value); drawBulk(); });
+    el.querySelector('[data-bulkcheck]').addEventListener('click', () => {
+      const text = el.querySelector('[data-bulk]').value;
+      if (bulkText !== null && text.trim() !== bulkText.trim()) bulkBatch = uuid(); // 내용을 바꿨으면 새 요청
+      bulkText = text;
+      parsed = parseTransferText(text); drawBulk();
+    });
     bulkBox.addEventListener('change', (e) => {
       const t = e.target.closest('[data-pick], [data-type]');
       if (!t || !parsed) return;
@@ -139,13 +150,13 @@ export default {
       e.target.disabled = true;
       const done = [];
       try {
-        for (const g of parsed.groups) {
+        for (const [gi, g] of parsed.groups.entries()) {
           const items = []; g.items.forEach((it) => { const ex = items.find((x) => x.productId === it.product.id); if (ex) ex.qty += it.qty; else items.push({ productId: it.product.id, qty: it.qty }); });
-          const res = await allowingNegative((neg) => postTransfer({ fromId: g.from.id, toId: g.to.id, items, bizDate: get('bizDate').value, memo: '일괄 등록', allowNegative: neg }));
-          done.push(`${g.from.name}→${g.to.name} ${res.txnId}`);
+          const res = await allowingNegative((neg) => postTransfer({ fromId: g.from.id, toId: g.to.id, items, bizDate: get('bizDate').value, memo: '일괄 등록', requestId: `${bulkBatch}-${gi}-${shortHash(items.map((x) => `${x.productId}:${x.qty}`).join(','))}`, allowNegative: neg }));
+          done.push(`${g.from.name}→${g.to.name} ${res.txnId}${res.duplicate ? ' (이미 처리됨)' : ''}`);
         }
         toast(`이동 처리했습니다: ${done.join(', ')}`, 'success');
-        el.querySelector('[data-bulk]').value = ''; bulkBox.innerHTML = ''; parsed = null;
+        el.querySelector('[data-bulk]').value = ''; bulkBox.innerHTML = ''; parsed = null; bulkBatch = uuid(); bulkText = null;
         history.reload();
       } catch (err) {
         toast(`${done.length ? `${done.join(', ')} 처리 후 ` : ''}중단: ${err.message}`, 'error');

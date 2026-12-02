@@ -234,5 +234,33 @@ export async function backupDb() {
   const name = `${APP.dbTitle} 백업 ${nowString().replace(/[: ]/g, '-')}`;
   const copy = await driveApi.copy(state.db.id, name, { [DB_PROP.key]: 'backup' });
   await writeLog('시스템', 'DB', state.db.id, `백업 생성: ${name}`);
+  await markBackup();
   return copy;
 }
+
+// ---------- 백업 알림 ----------
+export const BACKUP_REMIND_DAYS = 7; // 마지막 백업 후 이만큼 지나면 대시보드에 알림
+
+/** 마지막 백업 시각 기록. 백업 자체는 이미 끝났으므로 기록 실패가 백업을 실패로 만들지 않게 함 */
+async function markBackup() {
+  const row = state.settings.find((s) => s.key === '마지막백업일시');
+  if (!row) { console.warn('SYS_설정에 마지막백업일시 행이 없어 기록하지 못함 (구조 점검으로 보충됨)'); return; }
+  const at = nowString();
+  try {
+    await sheetsApi.update(`${table.quote(SHEET.SETTINGS)}!B${row._row}`, [[at]]);
+    state.settings = state.settings.map((s) => (s.key === '마지막백업일시' ? { ...s, value: at } : s));
+  } catch (e) {
+    // 백업 사본은 이미 만들어졌으므로 오류를 올리지 않음 (다음 백업 때 다시 기록됨)
+    console.warn('마지막 백업 시각 기록 실패', e);
+  }
+}
+
+/** 백업 알림 상태: { last: '일시' | '', days: 지난 일수 | null, due: 알림 필요 여부 } */
+export function backupStatus(now = new Date()) {
+  const last = getSetting('마지막백업일시');
+  if (!last) return { last: '', days: null, due: true };
+  const t = new Date(last.replace(' ', 'T'));
+  const days = Number.isNaN(t.getTime()) ? null : Math.floor((now - t) / 864e5);
+  return { last, days, due: days == null || days >= BACKUP_REMIND_DAYS };
+}
+
