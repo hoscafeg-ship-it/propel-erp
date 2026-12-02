@@ -5,6 +5,7 @@ import { lowStockProducts, warehouseTotals, totalStock, negativeStock } from '..
 import { ledgerSummary, ledgerBetween, groupByTxn } from '../services/transactionService.js';
 import { openModal, toast } from '../components/modal.js';
 import { linkedFile, openDriveBook, readAllSchedules, newSheetNames } from '../services/unloadingService.js';
+import { repairSummary } from '../services/repairService.js';
 import { navigate } from '../core/router.js';
 import { dateString } from '../utils/formatter.js';
 import { openTxnDetail, aggregateDaily, openDayProduct } from './transactions.js';
@@ -63,6 +64,7 @@ export default {
       <div class="page-head"><div><h2>대시보드</h2><p>${escapeHtml(state.db?.title || '')} · ${state.loadedAt ? `${state.loadedAt.toLocaleTimeString('ko-KR')} 기준` : ''}</p></div></div>
       <div data-backup></div>
       <div data-unload></div>
+      <div data-repair></div>
       <div class="kpis">
         <div class="card kpi click" data-go="#/inventory" title="재고관리로 이동"><div class="label">총 재고 수량</div><div class="value num">${fmtNumber(totalStock())}</div><div class="sub">일반재고, 전체 창고 합계</div></div>
         <div class="card kpi click" data-go="#/products" title="제품관리로 이동"><div class="label">전체 제품 수</div><div class="value num">${fmtNumber(activeProducts.length)}</div><div class="sub">사용 중 · 중지 ${fmtNumber(state.products.length - activeProducts.length)}</div></div>
@@ -107,6 +109,13 @@ export default {
           ${fresh ? `<span class="chip info">새 일정 ${fresh}</span>` : ''}<span class="spacer"></span><a href="#/unloading">하역일정 보기</a></div>`;
       }).catch((e) => console.warn('대시보드 하역 예정 표시 실패 (하역일정 화면에서 확인)', e));
     }
+    // 수리 진행: 진행 중인 건이 있을 때만 한 줄 (부품 지연·발주 필요·판매 등록 대기)
+    repairSummary().then((x) => {
+      const box = el.querySelector('[data-repair]'); if (!box || !x.open) return;
+      box.innerHTML = `<div class="notice" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><strong>수리 진행 ${fmtNumber(x.open)}건</strong>
+        ${x.needOrder ? `<span class="chip danger">부품 발주 필요 ${fmtNumber(x.needOrder)}</span>` : ''}${x.late ? `<span class="chip danger">부품 지연 ${fmtNumber(x.late)}</span>` : ''}${x.sale ? `<span class="chip info">판매 등록 대기 ${fmtNumber(x.sale)}</span>` : ''}
+        <span class="spacer"></span><a href="#/repairs">수리 보기</a></div>`;
+    }).catch((e) => console.warn('대시보드 수리 요약 실패 (수리 화면에서 확인)', e));
     el.querySelector('[data-backup]').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-backup-now]'); if (!btn) return;
       btn.disabled = true; btn.textContent = '백업하는 중…';

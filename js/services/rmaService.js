@@ -2,7 +2,7 @@
 //   처리상태: 입고대기 → 입고완료 → 처리완료 / 보상신청 → 보상완료·보상반려·보상부분승인 / 취소
 //   입고 처리: 정상이면 일반재고 +, 불량이면 재고에 넣지 않고 검수 대기
 //   교환품 발송은 입고 전에도 가능(선발송)
-// 검수: 정상 → 일반재고, 리퍼·부품 빠짐·기타 → 자산, 폐기 → 자산 기록 후 종료. 대여 장비는 장비 상태만 바꿈
+// 검수: 정상 → 일반재고, 수리 진행 → 수리 건(repairService), 리퍼·부품 빠짐·기타 → 자산, 폐기 → 자산 기록 후 종료. 대여 장비는 장비 상태만 바꿈
 import { SHEET } from '../core/schema.js';
 import { state, notifyStateChange } from '../core/state.js';
 import { table, withLock, ApiError, colLetter } from './api.js';
@@ -351,9 +351,9 @@ export function exportRmaSheets(list) {
 
 // ---------- 검수 ----------
 export const INSPECTION_RESULTS = [
-  ['정상', '정상 (일반재고로)'], ['REFURB', '리퍼 → 자산'], ['MISSING_PART', '부품 빠짐 → 자산'], ['ETC', '기타 → 자산'], ['DISPOSED', '폐기'],
+  ['정상', '정상 (일반재고로)'], ['REPAIR', '수리 진행 (부품 발주·수리 → 판매)'], ['REFURB', '리퍼 → 자산'], ['MISSING_PART', '부품 빠짐 → 자산'], ['ETC', '기타 → 자산'], ['DISPOSED', '폐기'],
 ];
-export const RENTAL_INSPECTION_RESULTS = [['정상', '정상 (다시 대여 가능)'], ['수리필요', '수리 필요 (대여 중지)'], ['폐기', '폐기']];
+export const RENTAL_INSPECTION_RESULTS = [['정상', '정상 (다시 대여 가능)'], ['REPAIR', '수리 진행 (부품 발주·수리 → 다시 대여)'], ['수리필요', '수리 필요 (대여 중지만)'], ['폐기', '폐기']];
 
 export async function resolveInspection(insp, { result, warehouseId, memo }) {
   if (insp.status !== '대기') throw new ApiError('validation', '이미 검수를 마친 건입니다.');
@@ -364,7 +364,17 @@ export async function resolveInspection(insp, { result, warehouseId, memo }) {
     const cur = await freshRow(SHEET.INSPECTIONS, insp, '검수');
     const wh = warehouseId || cur.warehouseId;
     const patch = { status: '완료', result, inspectedAt: nowString(), inspector: who(), memo: memo || '' };
-    if (rental) {
+    if (result === 'REPAIR') {
+      // 수리 건을 만들고 연결. 대여 장비는 수리 동안 대여 중지(수리필요)
+      const { createRepairInLock } = await import('./repairService.js');
+      const rep = await createRepairInLock({ ...cur, warehouseId: wh }, memo);
+      patch.repairId = rep.id;
+      if (rental) {
+        const { updateRentalItemInLock } = await import('./rentalService.js');
+        await updateRentalItemInLock(cur.assetId, { condition: '수리필요' }, '검수', `검수 ${cur.id}: 수리 진행 ${rep.id}${memo ? ` · ${memo}` : ''}`);
+        patch.resultAssetId = cur.assetId;
+      }
+    } else if (rental) {
       const { updateRentalItemInLock } = await import('./rentalService.js');
       await updateRentalItemInLock(cur.assetId, { condition: result === '정상' ? '정상' : result }, '검수', `검수 ${cur.id}: ${result}${memo ? ` · ${memo}` : ''}`);
       patch.resultAssetId = cur.assetId;
@@ -388,6 +398,7 @@ export async function resolveInspection(insp, { result, warehouseId, memo }) {
   });
   if (state.inspections) state.inspections = state.inspections.map((x) => (x.id === saved.id ? saved : x));
   state.rentalItems = rental ? null : state.rentalItems;
+  if (saved.repairId) { state.repairs = null; state.repairParts = null; }
   notifyStateChange();
   await writeLog('검수', '검수', saved.id, `판정 ${saved.result}`);
   return saved;

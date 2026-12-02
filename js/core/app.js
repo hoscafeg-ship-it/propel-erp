@@ -24,6 +24,7 @@ import reports from '../pages/reports.js';
 import dictionary from '../pages/dictionary.js';
 import returns from '../pages/returns.js';
 import inspections from '../pages/inspections.js';
+import repairs from '../pages/repairs.js';
 import rentals from '../pages/rentals.js';
 import unloading from '../pages/unloading.js';
 
@@ -42,6 +43,7 @@ defineRoute('/reports', reports);
 defineRoute('/dictionary', dictionary);
 defineRoute('/returns', returns);
 defineRoute('/inspections', inspections);
+defineRoute('/repairs', repairs);
 defineRoute('/rentals', rentals);
 defineRoute('/unloading', unloading);
 defineRoute('/settings', {

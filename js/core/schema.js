@@ -18,6 +18,8 @@ export const SHEET = {
   ORDERS: '주문상세',
   RMA: '반품교환',
   INSPECTIONS: '검수',
+  REPAIRS: '수리',
+  REPAIR_PARTS: '수리부품',
   RENTALS: '대여',
   RENTAL_ITEMS: '대여장비',
   RENTAL_ITEM_LOG: '대여장비이력',
@@ -126,6 +128,22 @@ export const COLUMNS = {
     c('warehouseId', '창고ID'), c('symptom', '증상'), c('status', '상태'), c('result', '판정'), c('resultTxnId', '재고복귀거래ID'),
     c('resultAssetId', '등록자산ID'), c('inspectedAt', '검수일시'), c('inspector', '검수자'), c('memo', '메모'),
     ...AUDIT,
+    c('repairId', '수리ID'),
+  ],
+  // 수리: 검수에서 "수리 진행"으로 판정한 물건 한 개 = 한 행. 진단 → 부품 발주 → 부품 도착 → 수리 완료 → 판매 등록
+  [SHEET.REPAIRS]: [
+    c('id', '수리ID'), c('sourceType', '원천'), c('sourceId', '원천번호'), c('inspectionId', '검수ID'),
+    c('productId', '제품ID'), c('itemCode', '대여장비코드'), c('warehouseId', '창고ID'),
+    c('symptom', '증상'), c('diagnosis', '진단'), c('status', '상태'), c('acceptDate', '접수일'),
+    c('repairer', '수리자'), c('content', '수리내용'), c('repairedDate', '수리완료일'), c('partsCost', '부품비', 'int'),
+    c('result', '판매처리'), c('resultTxnId', '결과거래ID'), c('resultAssetId', '결과자산ID'), c('doneDate', '완료일'),
+    c('memo', '메모'), ...AUDIT,
+  ],
+  // 수리에 드는 부품 한 줄. 조달: 발주(새로 주문) / 재고(이미 있는 부품 제품을 꺼내 씀 → 수리 완료 때 재고에서 출고)
+  [SHEET.REPAIR_PARTS]: [
+    c('id', '부품줄ID'), c('repairId', '수리ID'), c('name', '부품명'), c('productId', '제품ID'), c('qty', '수량', 'int'),
+    c('procure', '조달'), c('state', '상태'), c('orderDate', '발주일'), c('supplier', '발주처'), c('eta', '도착예정일'),
+    c('arrivedDate', '도착일'), c('unitCost', '단가', 'int'), c('useTxnId', '사용거래ID'), c('memo', '메모'), ...AUDIT,
   ],
   // 대여: 장비 한 대(품목코드) 단위
   [SHEET.RENTALS]: [
@@ -230,6 +248,8 @@ export const SEED = {
     ['Gemini 모델', 'gemini-2.5-flash', 'AI 번역 모델 이름 (안 되면 다른 모델로 자동 시도)'],
     ['마지막반품교환번호', '0', '반품·교환 접수번호 발급용 (수정 금지)'],
     ['마지막검수번호', '0', '검수ID 발급용 (수정 금지)'],
+    ['마지막수리번호', '0', '수리ID 발급용 (수정 금지)'],
+    ['마지막수리부품번호', '0', '수리 부품줄ID 발급용 (수정 금지)'],
     ['마지막대여번호', '0', '대여번호 발급용 (수정 금지)'],
     ['주문상세마지막행', '', '주문상세 시트 마지막 행, 빠른 검색용 (수정 금지)'],
     ['마지막거래번호', '', '거래ID 발급용, 날짜:번호 (수정 금지)'],
