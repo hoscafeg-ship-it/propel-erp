@@ -4,7 +4,7 @@ import { escapeHtml, fmtNumber, shortDateTime } from '../utils/formatter.js';
 import { lowStockProducts, warehouseTotals, totalStock, negativeStock } from '../services/inventoryService.js';
 import { ledgerSummary, ledgerBetween, groupByTxn } from '../services/transactionService.js';
 import { openModal, toast } from '../components/modal.js';
-import { linkedFile, openDriveBook, sheetDate, newSheetNames } from '../services/unloadingService.js';
+import { linkedFile, openDriveBook, readAllSchedules, newSheetNames } from '../services/unloadingService.js';
 import { navigate } from '../core/router.js';
 import { dateString } from '../utils/formatter.js';
 import { openTxnDetail, aggregateDaily, openDayProduct } from './transactions.js';
@@ -95,14 +95,15 @@ export default {
     drawBackup();
     // 하역 예정: 연결된 하역일정 파일의 시트 이름(날짜)으로 오늘 이후 일정 (시트 목록만 읽음)
     if (!state.demo && linkedFile()) {
-      openDriveBook().then((b) => {
+      openDriveBook().then(async (b) => {
+        const all = await readAllSchedules();
         const box = el.querySelector('[data-unload]'); if (!box) return;
         const today = dateString();
-        const up = b.sheets.filter((x) => !x.hidden && sheetDate(x.name) >= today).sort((x, y) => sheetDate(x.name).localeCompare(sheetDate(y.name)));
+        const up = all.filter((x) => x.date >= today).sort((x, y) => x.date.localeCompare(y.date));
         const fresh = newSheetNames(b.info.id, b.sheets).length;
         if (!up.length && !fresh) return;
         box.innerHTML = `<div class="notice" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><strong>하역 예정</strong>
-          ${up.slice(0, 3).map((x) => `<a href="#/unloading?sheet=${encodeURIComponent(x.name)}">${escapeHtml(sheetDate(x.name).slice(5).replace('-', '/'))} ${escapeHtml(x.name.replace(/^\d{6}_?/, '').slice(0, 24))}</a>`).join(' · ') || '<span class="td-sub">오늘 이후 일정 없음</span>'}
+          ${up.slice(0, 3).map((x) => `<a href="#/unloading?sheet=${encodeURIComponent(x.sheet)}">${escapeHtml(x.date.slice(5).replace('-', '/'))} ${escapeHtml(x.time || '')} ${escapeHtml(x.warehouse?.name || x.place || '')}</a>`).join(' · ') || '<span class="td-sub">오늘 이후 일정 없음</span>'}
           ${fresh ? `<span class="chip info">새 일정 ${fresh}</span>` : ''}<span class="spacer"></span><a href="#/unloading">하역일정 보기</a></div>`;
       }).catch((e) => console.warn('대시보드 하역 예정 표시 실패 (하역일정 화면에서 확인)', e));
     }

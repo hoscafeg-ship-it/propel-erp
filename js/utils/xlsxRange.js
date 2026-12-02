@@ -48,16 +48,14 @@ async function inflateRaw(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** zip 안의 파일 하나를 글자로 (없으면 null). 받는 양 = 그 파일의 압축 크기 + 머리 약간 */
-export async function readZipText(zip, name) {
-  const e = zip.entries.get(name);
-  if (!e) return null;
-  // 로컬 머리(30바이트 + 이름 + 추가 칸)는 목차와 길이가 다를 수 있어 넉넉히 받은 뒤 실제 길이로 자름
-  const pad = 30 + e.nameLen + 1024;
-  const buf = await zip.source.read(e.offset, Math.min(zip.source.size, e.offset + pad + e.compSize));
-  const dv = new DataView(buf);
-  if (u32(dv, 0) !== 0x04034b50) throw new Error(`엑셀 파일 안의 ${name} 위치가 올바르지 않습니다 (파일이 저장되는 중일 수 있습니다. 잠시 뒤 다시 시도해 주세요).`);
-  const start = 30 + u16(dv, 26) + u16(dv, 28);
+// 로컬 머리(30바이트 + 이름 + 추가 칸)는 목차와 길이가 다를 수 있어 넉넉히 받은 뒤 실제 길이로 자름
+const PAD = 30 + 1024;
+
+/** 받은 조각(buf, 파일 안 시작 위치 base)에서 파일 하나를 꺼내 글자로 */
+async function extract(buf, base, e, name) {
+  const dv = new DataView(buf, e.offset - base);
+  if (dv.byteLength < 30 || u32(dv, 0) !== 0x04034b50) throw new Error(`엑셀 파일 안의 ${name} 위치가 올바르지 않습니다 (파일이 저장되는 중일 수 있습니다. 잠시 뒤 다시 시도해 주세요).`);
+  const start = e.offset - base + 30 + u16(dv, 26) + u16(dv, 28);
   const data = new Uint8Array(buf, start, e.compSize);
   let out;
   if (e.method === 0) out = data;
@@ -66,14 +64,42 @@ export async function readZipText(zip, name) {
   return new TextDecoder('utf-8').decode(out);
 }
 
+/**
+ * zip 안의 여러 파일을 글자로 → Map(이름 → 글자, 없는 파일은 빠짐).
+ * 파일 안에서 가까이 붙어 있는 것끼리는 한 번에 받음 (엑셀은 시트들을 앞쪽에 모아 저장하고 사진은 뒤에 두므로
+ * 시트 수백 개도 보통 요청 한두 번). 사이에 사진이 끼어 있으면(maxGap 초과) 따로 받아 사진은 받지 않음.
+ */
+export async function readZipTexts(zip, names, { maxGap = 256 * 1024, maxSpan = 8 * 1024 * 1024 } = {}) {
+  const list = [...new Set(names)].map((n) => ({ n, e: zip.entries.get(n) })).filter((x) => x.e).sort((a, b) => a.e.offset - b.e.offset);
+  const groups = [];
+  list.forEach((x) => {
+    const end = x.e.offset + x.e.nameLen + PAD + x.e.compSize;
+    const g = groups[groups.length - 1];
+    if (g && x.e.offset - g.end <= maxGap && end - g.start <= maxSpan) { g.items.push(x); g.end = Math.max(g.end, end); }
+    else groups.push({ start: x.e.offset, end, items: [x] });
+  });
+  const out = new Map();
+  for (const g of groups) {
+    const buf = await zip.source.read(g.start, Math.min(zip.source.size, g.end));
+    for (const x of g.items) out.set(x.n, await extract(buf, g.start, x.e, x.n));
+  }
+  return out;
+}
+
+/** zip 안의 파일 하나를 글자로 (없으면 null) */
+export async function readZipText(zip, name) {
+  return (await readZipTexts(zip, [name])).get(name) ?? null;
+}
+
 const parseXml = (text) => new DOMParser().parseFromString(text, 'application/xml');
 const byTag = (node, tag) => Array.from(node.getElementsByTagName(tag));
 
 /** 시트 목록: [{ name, path, hidden }] (엑셀 탭 순서 그대로) */
 export async function listSheets(zip) {
-  const wb = await readZipText(zip, 'xl/workbook.xml');
+  const got = await readZipTexts(zip, ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels']);
+  const wb = got.get('xl/workbook.xml');
   if (!wb) throw new Error('엑셀 파일 안에 시트 목록(workbook.xml)이 없습니다.');
-  const relsText = await readZipText(zip, 'xl/_rels/workbook.xml.rels');
+  const relsText = got.get('xl/_rels/workbook.xml.rels');
   const rels = new Map(relsText ? byTag(parseXml(relsText), 'Relationship').map((r) => [r.getAttribute('Id'), r.getAttribute('Target')]) : []);
   return byTag(parseXml(wb), 'sheet').map((s) => {
     const rid = s.getAttribute('r:id') || s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
@@ -84,9 +110,7 @@ export async function listSheets(zip) {
 }
 
 /** 글자 모음 (모든 시트가 함께 씀). 읽은 결과는 zip 객체에 보관해 다시 받지 않음 */
-async function sharedStrings(zip) {
-  if (zip.strings) return zip.strings;
-  const text = await readZipText(zip, 'xl/sharedStrings.xml');
+function parseStrings(zip, text) {
   // 일본어 등의 읽는 법(rPh) 칸은 빼고 본문 글자만
   zip.strings = text ? byTag(parseXml(text), 'si').map((si) => byTag(si, 't').filter((t) => t.parentNode?.nodeName !== 'rPh').map((t) => t.textContent).join('')) : [];
   return zip.strings;
@@ -94,18 +118,20 @@ async function sharedStrings(zip) {
 
 const colIndex = (ref) => { let n = 0; for (const ch of ref.replace(/\d+$/, '')) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1; };
 
-/** 시트 하나 → 2차원 배열 (행·열 모두 0부터, 빈 칸은 '') */
-export async function readSheetRows(zip, sheet) {
-  const text = await readZipText(zip, sheet.path);
-  if (text == null) throw new Error(`시트 "${sheet.name}"의 내용을 찾지 못했습니다.`);
-  const strings = await sharedStrings(zip);
+/** 'B3' → { r: 2, c: 1 } (0부터) */
+const cellPos = (ref) => ({ r: Number(ref.replace(/^[A-Z]+/, '')) - 1, c: colIndex(ref) });
+
+/** 시트 XML → { rows: 2차원 배열(행·열 0부터, 빈 칸 ''), merges: [{ r1, c1, r2, c2 }] (합친 칸) } */
+function parseSheet(text, strings) {
+  const doc = parseXml(text);
   const rows = [];
-  byTag(parseXml(text), 'row').forEach((r) => {
+  byTag(doc, 'row').forEach((r) => {
     const ri = Number(r.getAttribute('r')) - 1;
     const row = rows[ri] || (rows[ri] = []);
     byTag(r, 'c').forEach((c) => {
       const ref = c.getAttribute('r'); if (!ref) return;
       const t = c.getAttribute('t');
+      // 수식 칸은 엑셀이 저장해 둔 계산 결과(<v>)를 씀
       const v = c.getElementsByTagName('v')[0]?.textContent ?? '';
       let val;
       if (t === 's') val = strings[Number(v)] ?? '';
@@ -116,5 +142,30 @@ export async function readSheetRows(zip, sheet) {
     });
   });
   for (let i = 0; i < rows.length; i += 1) { rows[i] = Array.from(rows[i] || [], (x) => x ?? ''); }
-  return rows;
+  const merges = byTag(doc, 'mergeCell').map((m) => {
+    const [a, b = a] = String(m.getAttribute('ref') || '').split(':');
+    const p = cellPos(a); const q = cellPos(b);
+    return { r1: p.r, c1: p.c, r2: q.r, c2: q.c };
+  }).filter((m) => m.r1 >= 0 && m.c1 >= 0);
+  return { rows, merges };
+}
+
+/** 여러 시트를 한꺼번에 → Map(시트 이름 → { rows, merges }). 글자 모음도 같은 요청으로 받음 */
+export async function readSheets(zip, sheets) {
+  const want = sheets.map((s) => s.path);
+  if (!zip.strings) want.push('xl/sharedStrings.xml');
+  const got = await readZipTexts(zip, want);
+  if (!zip.strings) parseStrings(zip, got.get('xl/sharedStrings.xml'));
+  const out = new Map();
+  sheets.forEach((s) => {
+    const text = got.get(s.path);
+    if (text == null) throw new Error(`시트 "${s.name}"의 내용을 찾지 못했습니다.`);
+    out.set(s.name, parseSheet(text, zip.strings));
+  });
+  return out;
+}
+
+/** 시트 하나 → 2차원 배열 (예전 호출용) */
+export async function readSheetRows(zip, sheet) {
+  return (await readSheets(zip, [sheet])).get(sheet.name).rows;
 }

@@ -456,3 +456,19 @@ table.data td.col-addr .addr-cell { min-width: 260px; max-width: 420px; }
 .m-calc-row .btn { height: 46px; }
 .m-sum { margin-top: 6px; font-size: 15px; }
 .m-sum b { font-size: 18px; color: var(--brand-dark, #17794A); }
+/* 하역일정 달력 */
+.ucal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+.ucal-head { padding: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); text-align: center; background: var(--surface-2); border-bottom: 1px solid var(--line); }
+.ucal-cell { min-height: 96px; padding: 6px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ucal-cell:nth-child(7n) { border-right: 0; }
+.ucal-cell.empty { background: var(--surface-2); }
+.ucal-cell.past .ucal-day { opacity: .55; }
+.ucal-cell.today { background: #F3FBF6; }
+.ucal-cell.today .ucal-day { background: var(--brand); color: #fff !important; border-radius: 999px; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; }
+.ucal-day { font-size: 13px; font-weight: 600; }
+.ucal-ev { display: block; padding: 4px 6px; border-radius: 6px; background: #E8F0FB; color: #1752A0; text-decoration: none; font-size: 12px; line-height: 1.35; overflow: hidden; }
+.ucal-ev span { display: block; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ucal-cell.past .ucal-ev { background: var(--surface-2); color: var(--ink-2); }
+.ucal-ev.sel { outline: 2px solid var(--brand); background: #E7F6EE; color: var(--brand-dark, #16804A); }
+@media (max-width: 760px) { .ucal-cell { min-height: 64px; padding: 3px; } .ucal-ev span { display: none; } }
+
