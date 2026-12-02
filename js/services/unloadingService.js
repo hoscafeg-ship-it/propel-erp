@@ -6,7 +6,9 @@
 import { state } from '../core/state.js';
 import { driveApi, ApiError } from './api.js';
 import { getSetting, setSetting } from './dbService.js';
-import { resolve } from './dictionaryService.js';
+import { resolve, addMappings } from './dictionaryService.js';
+import { quickCreateProducts } from './productService.js';
+import { inferProduct } from '../utils/productInference.js';
 import { openZip, listSheets, readSheets, blobSource } from '../utils/xlsxRange.js';
 
 export const FILE_KEY = '하역일정파일';
@@ -69,9 +71,57 @@ export async function readAllSchedules() {
   if (!book) throw new ApiError('validation', '파일을 먼저 열어 주세요.');
   if (book.schedules) return book.schedules;
   const sheets = book.sheets.filter((x) => !x.hidden);
-  const data = await readSheets(book.zip, sheets);
-  book.schedules = sheets.map((x, i) => { const d = data.get(x.name); return { ...parseSchedule(d.rows, x.name, d.merges), order: i }; });
+  book.sheetData = await readSheets(book.zip, sheets);
+  return reparseSchedules();
+}
+
+/** 제품·사전이 바뀐 뒤 이미 받은 시트로 다시 해석 (파일을 다시 받지 않음) */
+export function reparseSchedules() {
+  if (!book?.sheetData) return [];
+  const sheets = book.sheets.filter((x) => !x.hidden);
+  book.schedules = sheets.map((x, i) => { const d = book.sheetData.get(x.name); return { ...parseSchedule(d.rows, x.name, d.merges), order: i }; });
   return book.schedules;
+}
+
+/** 등록 창 기본값: 모델코드·제품명·브랜드·분류 추정 (구분 줄 이름에 브랜드가 들어 있는 경우가 많음: "프로펠 블로워") */
+export function registerDefaults(item) {
+  const code = item.product?.groupId || String(item.model || '').trim();
+  const name0 = String(item.name || '').trim();
+  const name = !name0 ? code : (compactCode(name0).includes(compactCode(code)) ? name0 : `${name0} ${code}`);
+  const inf = inferProduct(code, [item.section, name0, item.model].filter(Boolean));
+  const part = /부품|소모품|호스|핸들|바퀴|커버|배터리/.test(`${name0} ${item.model}`);
+  let { brandCode } = inf;
+  // 브랜드를 못 찾으면 같은 영문 접두어 모델(예 PPF2000 → PPF…)이 가장 많이 쓰는 브랜드
+  const fam = (String(code).normalize('NFKC').toUpperCase().match(/^[A-Z]{2,}/) || [''])[0];
+  if (brandCode === 'BR99' && fam) {
+    const votes = {};
+    state.products.filter((p) => p.brandCode && p.brandCode !== 'BR99' && String(p.groupId).toUpperCase().startsWith(fam)).forEach((p) => { votes[p.brandCode] = (votes[p.brandCode] || 0) + 1; });
+    const best = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
+    if (best) brandCode = best[0];
+  }
+  return { modelCode: code, name: name.slice(0, 100), brandCode, categoryCode: part ? 'CT98' : inf.categoryCode };
+}
+const compactCode = (v) => String(v || '').toUpperCase().replace(/[-_\s]/g, '');
+
+/**
+ * 하역일정에서 못 찾은 줄을 제품으로 등록하고(없는 모델만) 모델번호 칸 글자를 사전에 기억.
+ * rows = [{ rawModel, modelCode, create: { name, brandCode, categoryCode } | null }]
+ * 반환 { created, errors, mapped } — 다음부터 같은 모델번호는 "사전 일치"로 바로 찾음
+ */
+export async function registerFromSchedule(rows) {
+  const want = rows.filter((r) => r.rawModel && r.modelCode);
+  const exists = (code) => state.products.find((p) => p.groupId === code && p.active !== 'N');
+  const seen = new Set();
+  const toCreate = want.filter((r) => r.create && !exists(r.modelCode) && !seen.has(r.modelCode) && seen.add(r.modelCode))
+    .map((r) => ({ groupId: r.modelCode, name: r.create.name, brandCode: r.create.brandCode, categoryCode: r.create.categoryCode, kind: r.create.categoryCode === 'CT98' ? '악세사리' : '본제품' }));
+  const { created, errors } = toCreate.length ? await quickCreateProducts(toCreate, { note: '하역일정에서 등록' }) : { created: [], errors: [] };
+  const failed = new Set(errors.map((e) => e.groupId));
+  // 모델번호 칸 글자가 모델코드와 똑같으면 사전 없이도 찾으므로 기억하지 않음
+  const pairs = want.filter((r) => !failed.has(r.modelCode) && exists(r.modelCode) && compactCode(r.rawModel) !== compactCode(r.modelCode))
+    .map((r) => ({ rawName: r.rawModel, modelCode: r.modelCode }));
+  const mapped = pairs.length ? await addMappings(pairs, '하역일정') : 0;
+  reparseSchedules();
+  return { created, errors, mapped };
 }
 
 export async function readSchedule(sheetName) {

@@ -264,13 +264,13 @@ export async function bulkApply({ changes, creates }) {
  * items = [{ groupId, name, brandCode, categoryCode, kind }] → 등록된 제품 배열
  * 이미 있는 모델코드나 잘못된 값은 건너뛰고 errors 로 돌려줌
  */
-export async function quickCreateProducts(items) {
+export async function quickCreateProducts(items, { note = '주문 파일에서 등록' } = {}) {
   const result = await withLock('제품 빠른 등록', async () => {
     const fresh = await table.read(SHEET.PRODUCTS);
     const list = [...fresh];
     const ok = []; const errors = [];
     items.forEach((it) => {
-      const raw = { ...it, barcode: '', safetyStock: '0', baseSafetyStock: '0', active: 'Y', note: '주문 파일에서 등록' };
+      const raw = { ...it, barcode: '', safetyStock: '0', baseSafetyStock: '0', active: 'Y', note };
       const errs = validateProduct(raw, { products: list });
       if (Object.keys(errs).length) { errors.push({ groupId: it.groupId, msg: Object.values(errs).join(' ') }); return; }
       const next = normalize(raw);
@@ -286,6 +286,6 @@ export async function quickCreateProducts(items) {
     return { created, errors };
   });
   notifyStateChange();
-  if (result.created.length) await writeLog('제품', '제품마스터', '', `주문 파일에서 제품 ${result.created.length}개 등록: ${result.created.map((p) => p.groupId).join(', ')}`.slice(0, 1000));
+  if (result.created.length) await writeLog('제품', '제품마스터', '', `${note.replace(/에서 등록$/, '')}에서 제품 ${result.created.length}개 등록: ${result.created.map((p) => p.groupId).join(', ')}`.slice(0, 1000));
   return result;
 }

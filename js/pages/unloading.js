@@ -2,13 +2,13 @@
 // 바뀌면 다시 읽어 새 일정·바뀐 줄을 표시합니다. 재고는 바꾸지 않습니다("입고 초안"은 입고 화면에 품목만 넘김).
 import { state } from '../core/state.js';
 import { escapeHtml, fmtNumber, dateString } from '../utils/formatter.js';
-import { toast } from '../components/modal.js';
-import { warehouseOptions } from '../components/formParts.js';
+import { toast, openModal } from '../components/modal.js';
+import { warehouseOptions, codeOptions } from '../components/formParts.js';
 import { navigate } from '../core/router.js';
 import { pickDriveFile } from '../components/drivePicker.js';
 import {
   linkedFile, pickerApiKey, saveLinkedFile, savePickerApiKey, openDriveBook, openLocalBook, currentBook, readAllSchedules,
-  hasChanged, newSheetNames, markSheetsSeen, diffAndRemember, toReceivingDraft, WATCH_MS,
+  hasChanged, newSheetNames, markSheetsSeen, diffAndRemember, toReceivingDraft, WATCH_MS, registerDefaults, registerFromSchedule,
 } from '../services/unloadingService.js';
 
 const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
@@ -153,6 +153,7 @@ export default {
       const changed = sc.items.filter((i) => diff.marks[i.row]).length;
       const total = sc.items.reduce((a, i) => a + (i.qty || 0), 0);
       const included = sc.items.filter((i) => ps.get(i.row).include && ps.get(i.row).productId && i.qty > 0);
+      const unknown = sc.items.filter((i) => !i.exact); // 모델번호로 바로 못 찾은 줄 (등록·사전 기억 대상)
       const chip = (i) => {
         const pk = ps.get(i.row); const p = state.products.find((x) => x.id === pk.productId);
         if (p && pk.productId !== i.product?.id) return '<span class="match m-guess">직접 지정</span>';
@@ -178,13 +179,14 @@ export default {
               <td><input type="checkbox" data-inc="${i.row}" ${pk.include ? 'checked' : ''} ${p && i.qty > 0 ? '' : 'disabled'} aria-label="입고 초안에 포함"></td>
               <td>${escapeHtml(i.name)}${mk === 'new' ? ' <span class="chip warn">추가</span>' : mk === 'changed' ? ' <span class="chip warn">변경</span>' : ''}</td>
               <td class="td-main">${escapeHtml(i.model)}</td>
-              <td style="min-width:200px">${chip(i)}<div style="margin-top:4px"><input class="input" style="max-width:180px;padding:4px 8px" list="unload-products" data-prod="${i.row}" value="${escapeHtml(p ? p.groupId : '')}" placeholder="모델코드 입력" aria-label="입고할 제품 모델코드"></div></td>
+              <td style="min-width:210px">${chip(i)}<div style="margin-top:4px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><input class="input" style="max-width:180px;padding:4px 8px" list="unload-products" data-prod="${i.row}" value="${escapeHtml(p ? p.groupId : '')}" placeholder="모델코드 입력" aria-label="입고할 제품 모델코드">${i.exact ? '' : ` <button type="button" class="btn sm" data-reg="${i.row}" title="새 제품으로 등록하거나 기존 제품에 연결하고, 이 모델번호를 사전에 기억합니다">＋ 등록</button>`}</div></td>
               <td class="r num"><strong>${i.qty != null ? fmtNumber(i.qty) : escapeHtml(i.qtyRaw)}</strong></td><td class="r num">${escapeHtml(i.cartons)}</td><td class="td-sub" style="white-space:normal;min-width:120px">${escapeHtml(i.note)}</td></tr>`; }).join('')}
             </tbody></table></div>`).join('') || '<div class="empty">이 시트에서 품목을 찾지 못했습니다.</div>'}
           <datalist id="unload-products">${state.products.filter((p) => p.active !== 'N' && p.groupId).map((p) => `<option value="${escapeHtml(p.groupId)}">${escapeHtml(p.name.slice(0, 50))}</option>`).join('')}</datalist>
           <div class="actions-bar" style="margin-top:12px">
             <span class="td-sub">입고 초안에 넣을 줄 ${fmtNumber(included.length)} / ${fmtNumber(sc.items.length)} · 모델번호와 똑같은 제품만 자동으로 체크했습니다. 추정·부품 줄은 확인 후 체크하세요.</span><span class="spacer"></span>
             <label class="field" style="min-width:140px;margin:0"><span>입고 창고</span><select class="input" data-wh>${warehouseOptions(sc.warehouse?.id)}</select></label>
+            ${unknown.length ? `<button class="btn" data-regall title="못 찾은 줄을 제품으로 등록하거나 기존 제품에 연결하고 사전에 기억합니다">못 찾은 줄 등록·사전 기억 (${unknown.length})</button>` : ''}
             <button class="btn primary" data-draft ${included.length ? '' : 'disabled'}>입고 초안 만들기</button>
           </div>
           <p class="td-sub" style="margin-bottom:0">입고 초안은 입고 화면에 품목을 채워 넣기만 합니다. 실제로 내린 수량을 확인하고 "입고 처리"를 눌러야 재고가 바뀝니다.</p>
@@ -194,7 +196,66 @@ export default {
         toReceivingDraft(sc, box.querySelector('[data-wh]').value, items);
         navigate('#/transactions?tab=in');
       });
-      curPicks = ps;
+      curPicks = ps; curSc = sc;
+    }
+    let curSc = null;
+
+    // ---------- 못 찾은 줄: 제품 등록 · 사전 기억 ----------
+    // 모델코드가 이미 있는 제품이면 "기존 제품 연결"(사전만), 없으면 "새 제품 등록"(제품 + 사전).
+    // 다음부터 같은 모델번호 글자는 모든 시트에서 "사전 일치"로 바로 찾음
+    function openRegister(sc, items) {
+      const ps = pickState(sc);
+      const rows = items.map((i) => {
+        const d = registerDefaults(i);
+        const picked = state.products.find((p) => p.id === ps.get(i.row).productId);
+        return { item: i, use: true, modelCode: picked?.groupId || d.modelCode, name: d.name, brandCode: d.brandCode, categoryCode: d.categoryCode };
+      });
+      const existing = (code) => state.products.find((p) => p.groupId === String(code).trim() && p.active !== 'N');
+      const rowHtml = (r, k) => { const ex = existing(r.modelCode); return `<tr data-k="${k}">
+          <td><input type="checkbox" data-f="use" ${r.use ? 'checked' : ''} aria-label="등록"></td>
+          <td><div class="td-main">${escapeHtml(r.item.model)}</div><div class="td-sub">${escapeHtml(r.item.name)}${r.item.section ? ` · ${escapeHtml(r.item.section)}` : ''}</div></td>
+          <td><input class="input" style="min-width:140px" list="unload-products" data-f="modelCode" value="${escapeHtml(r.modelCode)}" aria-label="모델코드">
+            <div data-how style="margin-top:4px">${ex ? `<span class="match m-dict">기존 제품 연결</span> <span class="td-sub">${escapeHtml(ex.name.slice(0, 30))}</span>` : '<span class="match m-guess">새 제품 등록</span>'}</div></td>
+          <td style="min-width:260px">${ex ? '<span class="td-sub">기존 제품이라 입력할 것이 없습니다</span>' : `<input class="input" data-f="name" value="${escapeHtml(r.name)}" aria-label="제품명">
+            <div style="display:flex;gap:6px;margin-top:6px"><select class="input" data-f="brandCode" aria-label="브랜드">${codeOptions('BRAND', r.brandCode)}</select><select class="input" data-f="categoryCode" aria-label="분류">${codeOptions('CATEGORY', r.categoryCode)}</select></div>`}</td></tr>`; };
+      const m = openModal({
+        title: `못 찾은 줄 등록 · 사전 기억 (${rows.length}줄)`, wide: true,
+        body: `<p class="td-sub" style="margin-top:0">모델코드가 이미 있는 제품이면 <strong>연결만</strong>, 없으면 <strong>새 제품으로 등록</strong>합니다. 둘 다 엑셀의 모델번호 글자를 제품사전에 기억해서 다음 하역일정부터는 자동으로 찾습니다. 부품처럼 재고로 관리하지 않을 줄은 체크를 빼세요.</p>
+          <div class="table-wrap"><table class="data"><thead><tr><th>등록</th><th>엑셀 모델번호</th><th>모델코드</th><th>새 제품 정보 (제품명 · 브랜드 · 분류)</th></tr></thead>
+          <tbody>${rows.map(rowHtml).join('')}</tbody></table></div>`, // 모델코드 목록은 상세 화면의 unload-products 를 같이 씀
+        actions: [{ label: '취소' }, {
+          label: '등록하고 사전에 기억', variant: 'primary',
+          async onClick({ setError }) {
+            const use = rows.filter((r) => r.use);
+            if (!use.length) { setError('등록할 줄을 하나 이상 체크해 주세요.'); return false; }
+            const blank = use.find((r) => !String(r.modelCode).trim());
+            if (blank) { setError(`"${blank.item.model}" 줄의 모델코드를 입력해 주세요.`); return false; }
+            const noName = use.find((r) => !existing(r.modelCode) && !String(r.name).trim());
+            if (noName) { setError(`새 제품 ${noName.modelCode}의 제품명을 입력해 주세요.`); return false; }
+            const res = await registerFromSchedule(use.map((r) => ({
+              rawModel: r.item.model, modelCode: String(r.modelCode).trim(),
+              create: existing(r.modelCode) ? null : { name: String(r.name).trim(), brandCode: r.brandCode, categoryCode: r.categoryCode },
+            })));
+            if (res.errors.length) { setError(`등록하지 못한 제품: ${res.errors.map((e) => `${e.groupId} (${e.msg})`).join(', ')}`); }
+            // 새로 해석한 일정으로 바꾸고, 이번에 정한 줄은 그 제품으로 포함
+            schedules = await readAllSchedules();
+            const b = currentBook(); const key = `${b.key}|${sc.sheet}`;
+            [...picks.keys()].filter((k) => k !== key).forEach((k) => picks.delete(k));
+            use.forEach((r) => { const p = existing(r.modelCode); if (p) ps.set(r.item.row, { productId: p.id, include: r.item.qty > 0 }); });
+            toast(`제품 ${res.created.length}개를 등록하고 사전에 ${res.mapped}건을 기억했습니다.`, 'success');
+            drawMain();
+            return !res.errors.length;
+          },
+        }],
+      });
+      // 창 안 입력: 값 보관, 모델코드가 바뀌면 그 줄 다시 그림(기존 제품이면 새 제품 칸 잠금)
+      m.body.addEventListener('change', (e) => {
+        const tr = e.target.closest('tr[data-k]'); if (!tr) return;
+        const r = rows[Number(tr.dataset.k)]; const f = e.target.dataset.f;
+        if (!f) return;
+        r[f] = f === 'use' ? e.target.checked : e.target.value;
+        if (f === 'modelCode') { const t = document.createElement('tbody'); t.innerHTML = rowHtml(r, Number(tr.dataset.k)); tr.replaceWith(t.firstElementChild); }
+      });
     }
     let curPicks = null; // 지금 보이는 일정의 줄별 선택 (아래 change 처리에서 씀)
 
@@ -233,6 +294,11 @@ export default {
 
     el.addEventListener('click', async (e) => {
       if (e.target.closest('[data-reload]')) { load({ force: true }); return; }
+      const reg = e.target.closest('[data-reg], [data-regall]');
+      if (reg && curSc) {
+        const items = reg.dataset.reg ? curSc.items.filter((i) => i.row === Number(reg.dataset.reg)) : curSc.items.filter((i) => !i.exact);
+        openRegister(curSc, items); return;
+      }
       const v = e.target.closest('[data-view]');
       if (v) { view = v.dataset.view; try { localStorage.setItem(VIEW_KEY, view); } catch { /* 보기 기억은 편의 기능 */ } drawMain(); return; }
       const mo = e.target.closest('[data-month]');
