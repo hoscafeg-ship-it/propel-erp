@@ -488,4 +488,20 @@ table.data td.col-addr .addr-cell { min-width: 260px; max-width: 420px; }
 .rbatch-label { align-self: center; min-width: 36px; font-size: 13px; }
 .radd .field, .rbatch .field { flex: 0 1 auto; }
 @media (max-width: 760px) { .rsteps { grid-template-columns: 1fr; } }
+/* 반품 배송비 · 청구 */
+.rf { border-top: 1px solid var(--line); padding-top: 14px; }
+.rf-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.rf-head h4 { margin: 0; font-size: 15px; }
+.rf-missing td { background: #FFFBF2; }
+.rf-form { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; padding: 6px 0; }
+.rf-form .field, .rf-claim .field { margin: 0; }
+.rf-claim { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--surface-2); }
+.rf-claim .field input, .rf-claim .field select { min-width: 110px; }
+.rf-thumb { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 3px 8px 3px 3px; cursor: pointer; font: inherit; font-size: 12.5px; color: var(--ink); }
+.rf-thumb img { width: 36px; height: 36px; object-fit: cover; border-radius: 6px; background: var(--surface-2); }
+.rf-thumb img:not([src]) { display: none; }
+@media (max-width: 760px) {
+  .rf table th:nth-child(3), .rf table th:nth-child(4), .rf table tr:not(.rf-edit) td:nth-child(3), .rf table tr:not(.rf-edit) td:nth-child(4) { display: none; }
+  .rf-claim .field { flex: 1 1 140px; }
+}
 

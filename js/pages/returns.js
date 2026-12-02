@@ -15,9 +15,12 @@ import { readTableFile, downloadWorkbook } from '../utils/fileReader.js';
 import { navigate } from '../core/router.js';
 import { openTxnDetail } from './transactions.js';
 import { printRmaLabels } from '../components/labelPrint.js';
+import { mountFreightBox, claimChip } from '../components/rmaFreight.js';
+import { loadFreight, freightOf, freightSummary, isClaimTarget, claimStatus, markClaimed, claimWorkbook, CLAIM_STATUSES } from '../services/freightService.js';
 
-const TABS = [['open', '진행 중'], ['입고대기', '입고대기'], ['pre', '선발송·입고 대기'], ['입고완료', '입고완료'], ['처리완료', '처리완료'], ['취소', '취소'], ['all', '전체']];
-const f = { tab: 'open', company: '', type: '', reason: '', q: '', from: '', to: '' };
+const TABS = [['open', '진행 중'], ['입고대기', '입고대기'], ['pre', '선발송·입고 대기'], ['입고완료', '입고완료'], ['처리완료', '처리완료'], ['취소', '취소'], ['all', '전체'], ['freight', '배송비 청구']];
+const f = { tab: 'open', company: '', type: '', reason: '', q: '', from: '', to: '', claim: '' };
+const won = (n) => `${fmtNumber(n || 0)}원`;
 let page = 1; let unsubscribe = null;
 const picked = new Set(); // 라벨 인쇄할 건
 
@@ -44,6 +47,9 @@ function filtered() {
     if (f.tab === 'pre' && !isPreShipped(r)) return false;
     if (f.tab === '보상' && !r.status.startsWith('보상')) return false;
     if (['입고대기', '입고완료', '처리완료', '취소'].includes(f.tab) && r.status !== f.tab) return false;
+    // 배송비 청구: 운임을 입력했거나 청구 대상 사유(불량·파손·기타)인 건
+    if (f.tab === 'freight' && !(freightOf(r.id).length || (isClaimTarget(r) && r.status !== '취소'))) return false;
+    if (f.tab === 'freight' && f.claim && claimStatus(r) !== f.claim) return false;
     if (f.company && r.companyCode !== f.company) return false;
     if (f.type && r.type !== f.type) return false;
     if (f.reason && r.reasonCode !== f.reason) return false;
@@ -101,6 +107,8 @@ function openNew() {
   bindProductHint(m.body); bindReasonEn(m.body);
 }
 
+const latest = (r) => (state.rma || []).find((x) => x.id === r.id) || r;
+
 // ---------- 상세 ----------
 function openDetail(r) {
   const acts = [];
@@ -122,13 +130,16 @@ function openDetail(r) {
         ${r.receiveTxnId || r.shipTxnId ? `<dt>재고 거래</dt><dd>${[r.receiveTxnId, r.shipTxnId].filter(Boolean).map((t) => `<a href="#" data-txn="${escapeHtml(t)}">${escapeHtml(t)}</a>`).join(' · ')}</dd>` : ''}
         ${r.inspectionId ? `<dt>검수</dt><dd><a href="#/inspections">${escapeHtml(r.inspectionId)}</a></dd>` : ''}
         <dt>등록 경로</dt><dd class="td-sub">${escapeHtml(r.source || '')}</dd>
-      </dl>`,
+      </dl>
+      <div data-freight style="margin-top:16px"></div>`,
     actions: [{ label: '닫기' }, {
       label: '내용 저장', variant: 'primary', submit: true,
-      async onClick({ body }) { await updateRmaInfo(r, readForm(body.querySelector('.form-grid'))); toast('저장했습니다.', 'success'); return true; },
+      // 배송비 칸에서 저장하면 버전이 바뀌므로 항상 최신 건으로
+      async onClick({ body }) { await updateRmaInfo(latest(r), readForm(body.querySelector('.form-grid'))); toast('저장했습니다.', 'success'); return true; },
     }],
   });
   bindProductHint(m.body); bindReasonEn(m.body);
+  mountFreightBox(m.body.querySelector('[data-freight]'), r.id);
   m.body.addEventListener('click', async (e) => {
     const a = e.target.closest('[data-txn]'); if (a) { e.preventDefault(); openTxnDetail(a.dataset.txn); return; }
     const b = e.target.closest('[data-act]'); if (!b) return;
@@ -137,7 +148,7 @@ function openDetail(r) {
       // 처리 전에 고친 칸이 있으면 먼저 저장
       const edited = readForm(m.body.querySelector('.form-grid'));
       const changed = Object.keys(edited).some((k) => String(edited[k]) !== String(r[k] ?? (k === 'handler' ? defaultHandler() : '')));
-      let cur = changed ? await updateRmaInfo(r, edited) : r;
+      let cur = changed ? await updateRmaInfo(latest(r), edited) : latest(r);
       if (act === 'label') { setTimeout(() => openPrint([state.rma.find((x) => x.id === cur.id) || cur]), 0); return; }
       if (act === 'receive') { m.close(); setTimeout(() => openReceive(cur), 0); return; }
       if (act === 'ship') { m.close(); setTimeout(() => openShip(cur), 0); return; }
@@ -241,7 +252,8 @@ function openImport() {
 
 export default {
   title: '반품/교환',
-  async render(el) {
+  async render(el, params) {
+    if (params?.get('tab') && TABS.some(([k]) => k === params.get('tab'))) { f.tab = params.get('tab'); page = 1; }
     el.innerHTML = `
       <div class="page-head"><div><h2>반품/교환</h2><p>상호별 반품·교환·AS 건을 회사 리스트와 같은 칸으로 관리합니다.</p></div><span class="spacer"></span>
         <button class="btn" data-import>리스트 가져오기</button><button class="btn" data-export>엑셀 내보내기</button>
@@ -256,11 +268,13 @@ export default {
           <select class="input" name="reason">${codeOptions('RETURN_REASON', f.reason, { allLabel: '전체 사유' })}</select>
           <button class="btn sm" type="button" data-pickall title="지금 목록(검색·탭 조건) 전체 선택">전체 선택</button><button class="btn sm" type="button" data-picknone>선택 해제</button>
           <button class="btn" type="button" data-print>검수 라벨 인쇄</button>
+          <select class="input" name="claim" data-freight-only hidden><option value="">전체 청구 상태</option>${CLAIM_STATUSES.map((x) => `<option ${x === f.claim ? 'selected' : ''}>${x}</option>`).join('')}</select>
+          <button class="btn" type="button" data-claimmark data-freight-only hidden>고른 건 청구함으로</button>
           <input class="input" type="date" name="from" value="${f.from}" style="width:auto" aria-label="접수일 부터"><input class="input" type="date" name="to" value="${f.to}" style="width:auto" aria-label="접수일 까지">
         </div>
         <div data-table><div class="loading"><div class="spinner"></div></div></div>
       </div>`;
-    await loadRma(true);
+    await Promise.all([loadRma(true), loadFreight(true)]);
     const draw = () => {
       const all = state.rma || [];
       const cnt = (fn) => all.filter(fn).length;
@@ -271,6 +285,9 @@ export default {
         <div class="card kpi"><div class="label">입고완료 (처리 전)</div><div class="value num">${fmtNumber(cnt((r) => r.status === '입고완료'))}</div></div>
         <div class="card kpi"><div class="label">이번 달 접수</div><div class="value num">${fmtNumber(cnt((r) => r.acceptDate.startsWith(month)))}</div></div>`;
       el.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === f.tab)));
+      el.querySelectorAll('[data-freight-only]').forEach((x) => { x.hidden = f.tab !== 'freight'; });
+      el.querySelector('[data-export]').textContent = f.tab === 'freight' ? '청구 목록 엑셀' : '엑셀 내보내기';
+      if (f.tab === 'freight') { drawFreight(); return; }
       renderTable(el.querySelector('[data-table]'), {
         rows: filtered(), page, pageSize: 50, onPage: (n) => { page = n; draw(); }, rowClass: () => 'clickable',
         empty: f.tab === 'open' ? '<strong>진행 중인 건이 없습니다</strong>"주문 찾아 접수" 또는 "직접 접수"로 시작하세요. 예전 리스트는 "리스트 가져오기"로 옮길 수 있습니다.' : '<strong>해당하는 건이 없습니다</strong>',
@@ -289,7 +306,46 @@ export default {
         ],
       });
     };
+    // 배송비 청구 탭: 건별 운임·영수증·청구 상태와 금액 합계
+    const drawFreight = () => {
+      const rows = filtered();
+      const sum = (fn) => rows.reduce((a, r) => a + fn(r), 0);
+      const by = (st) => rows.filter((r) => claimStatus(r) === st);
+      const tot = (list) => list.reduce((a, r) => a + (r.claimAmount || freightSummary(r).total), 0);
+      const noRcpt = rows.filter((r) => freightSummary(r).noReceipt.length).length;
+      el.querySelector('[data-kpis]').innerHTML = `
+        <div class="card kpi alert"><div class="label">미청구 (청구 대상)</div><div class="value num">${fmtNumber(by('미청구').filter(isClaimTarget).length)}건</div><div class="sub">${won(tot(by('미청구').filter(isClaimTarget)))}</div></div>
+        <div class="card kpi"><div class="label">청구함 · 입금 대기</div><div class="value num">${fmtNumber(by('청구함').length)}건</div><div class="sub">${won(tot(by('청구함')))}</div></div>
+        <div class="card kpi"><div class="label">입금 받음</div><div class="value num">${won(sum((r) => r.settledAmount || 0))}</div><div class="sub">완료 ${fmtNumber(by('입금완료').length)} · 일부 ${fmtNumber(by('일부입금').length)} · 반려 ${fmtNumber(by('반려').length)}</div></div>
+        <div class="card kpi ${noRcpt ? 'alert' : ''}"><div class="label">영수증 빠진 건</div><div class="value num">${fmtNumber(noRcpt)}</div><div class="sub">목록 운임 합계 ${won(sum((r) => freightSummary(r).total))}</div></div>`;
+      renderTable(el.querySelector('[data-table]'), {
+        rows, page, pageSize: 50, onPage: (n) => { page = n; draw(); }, rowClass: () => 'clickable',
+        empty: '<strong>배송비 청구할 건이 없습니다</strong>사유가 불량·파손·기타인 건과 운임을 입력한 건이 여기에 모입니다. 건을 열어 "배송비 · 청구"에서 운임과 영수증을 넣으세요.',
+        columns: [
+          { label: '', html: (r) => `<input type="checkbox" data-pick="${escapeHtml(r.id)}" ${picked.has(r.id) ? 'checked' : ''} aria-label="고르기">` },
+          { label: '접수', html: (r) => `<span class="td-main">${escapeHtml(r.id)}</span><div class="td-sub">${escapeHtml(r.acceptDate)}</div><button hidden data-open="${escapeHtml(r.id)}"></button>` },
+          { label: '상호 · 구분', html: (r) => `<span class="chip info">${escapeHtml(codeName('COMPANY', r.companyCode))}</span> <span class="chip ${r.type === '교환' ? 'acc' : 'mute'}">${escapeHtml(r.type)}</span>` },
+          { label: '제품 · 사유', html: (r) => `<span style="white-space:normal;display:inline-block;max-width:200px">${escapeHtml(r.productName)}</span><div class="td-sub">${escapeHtml(codeName('RETURN_REASON', r.reasonCode))}</div>` },
+          { label: '운임', html: (r) => { const s = freightSummary(r); return `${s.lines.map((l) => `${escapeHtml(l.kind)} ${fmtNumber(l.amount)}`).join(' · ') || '<span class="td-sub">미입력</span>'}${s.missingKinds.length ? `<div class="td-sub diff-neg">${escapeHtml(s.missingKinds.join('·'))} 미입력</div>` : ''}`; } },
+          { label: '합계', align: 'r', html: (r) => `<strong class="num">${fmtNumber(freightSummary(r).total)}</strong>` },
+          { label: '영수증', html: (r) => { const s = freightSummary(r); return s.withAmount ? `<span class="chip ${s.receipts === s.withAmount ? 'ok' : 'warn'}">${s.receipts}/${s.withAmount}</span>` : '<span class="td-sub">–</span>'; } },
+          { label: '청구처 · 금액', html: (r) => (r.claimTo || r.claimAmount ? `${escapeHtml(r.claimTo)}<div class="td-sub num">${won(r.claimAmount)}${r.settledAmount ? ` · 입금 ${won(r.settledAmount)}` : ''}</div>` : '<span class="td-sub">–</span>') },
+          { label: '청구', html: (r) => `${claimChip(r)}${r.claimDate ? `<div class="td-sub">${escapeHtml(r.claimDate)}</div>` : ''}` },
+        ],
+      });
+    };
     draw();
+    el.querySelector('[data-claimmark]').addEventListener('click', async (e) => {
+      const list = state.rma.filter((r) => picked.has(r.id));
+      if (!list.length) { toast('청구할 건을 목록에서 체크해 주세요.', 'error'); return; }
+      const total = list.reduce((a, r) => a + (r.claimAmount || freightSummary(r).total), 0);
+      if (!(await confirmDialog(`${list.length}건 (${won(total)})을 오늘 날짜로 "청구함"으로 바꿀까요?\n청구처가 빈 건은 사유에 따라 제조사(불량)·택배사(파손)로 채웁니다.`, { confirmLabel: '청구함으로' }))) return;
+      e.target.disabled = true;
+      const res = await markClaimed(list.map((r) => ({ ...r, claimTo: r.claimTo || (r.reasonCode === 'RR05' ? '택배사' : r.reasonCode === 'RR02' ? '제조사' : '') })));
+      e.target.disabled = false;
+      picked.clear(); paintPick(); draw();
+      toast(`${res.done.length}건을 청구함으로 바꿨습니다.${res.errors.length ? ` 못 바꾼 건: ${res.errors.join(' / ')}` : ''}`, res.errors.length ? 'error' : 'success');
+    });
     el.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { f.tab = b.dataset.tab; page = 1; draw(); } });
     el.querySelector('.toolbar').addEventListener('input', (e) => { if (e.target.name in f) { f[e.target.name] = e.target.value; page = 1; draw(); } });
     el.querySelector('[data-new]').addEventListener('click', openNew);
@@ -298,6 +354,12 @@ export default {
     el.querySelector('[data-export]').addEventListener('click', async () => {
       const list = filtered();
       if (!list.length) { toast('내보낼 건이 없습니다.', 'error'); return; }
+      if (f.tab === 'freight') {
+        const chosen = list.filter((r) => picked.has(r.id));
+        const out = chosen.length ? chosen : list;
+        try { await downloadWorkbook(`배송비_청구_${dateString()}.xlsx`, claimWorkbook(out)); toast(`${fmtNumber(out.length)}건을 청구 목록·운임 내역 시트로 내보냈습니다${chosen.length ? ' (고른 건만)' : ''}.`, 'success'); } catch (err) { toast(err.message, 'error'); }
+        return;
+      }
       try { await downloadWorkbook(`반품_교환_리스트_${dateString()}.xlsx`, exportRmaSheets(list)); toast(`${fmtNumber(list.length)}건을 상호별 시트로 내보냈습니다.`, 'success'); } catch (err) { toast(err.message, 'error'); }
     });
     const printBtn = el.querySelector('[data-print]');
@@ -321,7 +383,7 @@ export default {
       const tr = e.target.closest('tbody tr'); if (!tr) return;
       const r = state.rma.find((x) => x.id === tr.querySelector('[data-open]')?.dataset.open); if (r) openDetail(r);
     });
-    unsubscribe = onStateChange(() => { if (state.rma) draw(); });
+    unsubscribe = onStateChange(() => { if (state.rma && state.rmaFreight) draw(); });
   },
   destroy() { unsubscribe?.(); unsubscribe = null; },
 };

@@ -77,7 +77,20 @@ async function handle(url, opts = {}) {
   await delay();
   const u = new URL(url);
   const method = opts.method || 'GET';
-  const body = opts.body ? JSON.parse(opts.body) : null;
+  // 파일 올리기 (영수증): multipart 본문에서 메타데이터와 파일 내용을 꺼내 메모리에 보관
+  if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files')) {
+    const bytes = new Uint8Array(await opts.body.arrayBuffer());
+    const latin = new TextDecoder('latin1').decode(bytes);
+    const boundary = String(opts.headers?.['Content-Type'] || '').match(/boundary=(\S+)/)?.[1] || '';
+    const sep = `\r\n--${boundary}`;
+    const metaStart = latin.indexOf('\r\n\r\n') + 4; const metaEnd = latin.indexOf(sep, metaStart);
+    const meta = JSON.parse(new TextDecoder('utf-8').decode(bytes.slice(metaStart, metaEnd)));
+    const dataStart = latin.indexOf('\r\n\r\n', metaEnd + sep.length) + 4; const dataEnd = latin.lastIndexOf(`${sep}--`);
+    const nid = `DEMOFILE${++seq}`;
+    files.set(nid, { id: nid, title: meta.name, app: meta.appProperties || {}, blob: new Blob([bytes.slice(dataStart, dataEnd)], { type: meta.mimeType }) });
+    return reply({ id: nid, name: meta.name, mimeType: meta.mimeType, webViewLink: `#demo-file-${nid}` });
+  }
+  const body = typeof opts.body === 'string' ? JSON.parse(opts.body) : null;
   if (url.startsWith(GOOGLE.userInfo)) return reply({ email: 'demo@propel.local', name: '데모 사용자' });
 
   if (url.startsWith(GOOGLE.driveBase)) {
@@ -86,8 +99,15 @@ async function handle(url, opts = {}) {
       const m = (u.searchParams.get('q') || '').match(/key='(\w+)' and value='(\w+)'/);
       return reply({ files: [...files.values()].filter((f) => m && f.app[m[1]] === m[2]).map((f) => ({ id: f.id, name: f.title })) });
     }
+    if (!rest && method === 'POST') { // 폴더 만들기
+      const nid = `DEMOFOLDER${++seq}`;
+      files.set(nid, { id: nid, title: body.name, app: body.appProperties || {}, folder: true });
+      return reply({ id: nid, name: body.name, webViewLink: '#' });
+    }
     const [, id, op] = rest.split('/');
     if (!files.has(id)) return reply({ error: { message: 'File not found' } }, 404);
+    if (op === 'permissions' && method === 'POST') return reply({ id: 'anyoneWithLink' });
+    if (method === 'GET' && u.searchParams.get('alt') === 'media' && files.get(id).blob) return new Response(files.get(id).blob, { status: 200 });
     if (method === 'PATCH') { Object.assign(files.get(id).app, body.appProperties); return reply({ id }); }
     if (op === 'copy') {
       const src = files.get(id);

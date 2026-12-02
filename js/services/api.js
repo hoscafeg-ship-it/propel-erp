@@ -16,6 +16,8 @@ export class ApiError extends Error {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 파일 올리기 주소 (config.js는 사용자가 클라이언트 ID를 넣는 파일이라 여기에 둠)
+const UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3/files';
 const STATUS_MESSAGE = {
   400: '요청 형식이 올바르지 않습니다.',
   403: '이 파일에 접근할 권한이 없습니다.',
@@ -146,6 +148,32 @@ export const driveApi = {
   },
   copy(id, name, appProperties) {
     return request(`${GOOGLE.driveBase}/${id}/copy?fields=id,name,webViewLink`, { method: 'POST', body: JSON.stringify({ name, appProperties }) });
+  },
+  /** 폴더 만들기 (영수증 보관용) */
+  createFolder(name, appProperties = {}) {
+    return request(`${GOOGLE.driveBase}?fields=id,name,webViewLink`, { method: 'POST', body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', appProperties }) });
+  },
+  /** 파일 올리기 (multipart). parents 가 없으면 내 드라이브 최상위 */
+  upload(blob, { name, mimeType, parents = [], appProperties = {} }) {
+    const boundary = `propel${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+    const meta = JSON.stringify({ name, mimeType, parents, appProperties });
+    const body = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n`,
+      `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`, blob, `\r\n--${boundary}--`,
+    ]);
+    return request(`${UPLOAD_BASE}?uploadType=multipart&fields=id,name,mimeType,webViewLink,thumbnailLink`, { method: 'POST', body, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` } });
+  },
+  /** 링크가 있는 사람은 볼 수 있게 (검색에는 안 나옴) */
+  shareByLink(id) {
+    return request(`${GOOGLE.driveBase}/${encodeURIComponent(id)}/permissions?fields=id`, { method: 'POST', body: JSON.stringify({ role: 'reader', type: 'anyone', allowFileDiscovery: false }) });
+  },
+  /** 파일 내용 (Blob) — 내가 올린 파일 미리보기용 */
+  async fileBlob(id) {
+    const token = await getToken();
+    let res;
+    try { res = await fetch(`${GOOGLE.driveBase}/${encodeURIComponent(id)}?alt=media`, { headers: { Authorization: `Bearer ${token}` } }); } catch { throw new ApiError('network', 'Google 서버에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.'); }
+    if (!res.ok) throw new ApiError('http', STATUS_MESSAGE[res.status] || `파일을 열 수 없습니다 (${res.status}).`, res.status);
+    return res.blob();
   },
   /** 파일 정보 (수정 시각·크기만 가볍게 확인할 때) */
   fileInfo(id) {

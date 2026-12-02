@@ -18,6 +18,7 @@ export const SHEET = {
   ORDERS: '주문상세',
   RMA: '반품교환',
   INSPECTIONS: '검수',
+  RMA_FREIGHT: '반품배송비',
   REPAIRS: '수리',
   REPAIR_PARTS: '수리부품',
   RENTALS: '대여',
@@ -122,6 +123,15 @@ export const COLUMNS = {
     c('receivedWarehouseId', '입고창고'), c('condition', '입고상태'), c('receiveTxnId', '입고거래ID'), c('inspectionId', '검수ID'),
     c('source', '등록경로'), c('legacyKey', '원본키'), ...AUDIT,
     c('reasonEn', '상세사유(영문)'),
+    // 배송비 청구 (불량·파손 등으로 왕복 운임을 제조사·택배사 등에 청구). 운임 줄은 반품배송비 시트
+    c('claimTo', '청구처'), c('claimAmount', '청구금액', 'int'), c('claimStatus', '청구상태'), c('claimDate', '청구일'),
+    c('settledAmount', '입금금액', 'int'), c('settledDate', '입금일'), c('claimMemo', '청구메모'),
+  ],
+  // 반품·교환 한 건의 운임 한 줄 (출고·회수·재출고·기타)과 영수증 파일(구글 드라이브)
+  [SHEET.RMA_FREIGHT]: [
+    c('id', '운임ID'), c('rmaId', '접수번호'), c('kind', '구분'), c('amount', '금액', 'int'), c('carrier', '택배사'),
+    c('trackingNo', '송장번호'), c('date', '일자'), c('fileId', '영수증파일ID'), c('fileName', '영수증이름'),
+    c('fileType', '영수증종류'), c('fileLink', '영수증링크'), c('memo', '메모'), c('active', '사용여부'), ...AUDIT,
   ],
   [SHEET.INSPECTIONS]: [
     c('id', '검수ID'), c('sourceType', '원천'), c('sourceId', '원천번호'), c('productId', '제품ID'), c('assetId', '대여장비코드'),
@@ -249,6 +259,7 @@ export const SEED = {
     ['마지막반품교환번호', '0', '반품·교환 접수번호 발급용 (수정 금지)'],
     ['마지막검수번호', '0', '검수ID 발급용 (수정 금지)'],
     ['마지막수리번호', '0', '수리ID 발급용 (수정 금지)'],
+    ['마지막운임번호', '0', '반품 배송비 운임ID 발급용 (수정 금지)'],
     ['마지막수리부품번호', '0', '수리 부품줄ID 발급용 (수정 금지)'],
     ['마지막대여번호', '0', '대여번호 발급용 (수정 금지)'],
     ['주문상세마지막행', '', '주문상세 시트 마지막 행, 빠른 검색용 (수정 금지)'],

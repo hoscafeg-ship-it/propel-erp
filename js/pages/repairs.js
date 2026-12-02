@@ -6,8 +6,9 @@ import { renderTable } from '../components/table.js';
 import { openModal, toast, confirmDialog } from '../components/modal.js';
 import { warehouseOptions } from '../components/formParts.js';
 import { allowingNegative } from '../components/stockGuard.js';
+import { downloadWorkbook } from '../utils/fileReader.js';
 import {
-  loadRepairs, partsOf, stageOf, repairDays, STAGES, PART_STATES, SALE_RESULTS, RENTAL_SALE_RESULTS, GIVEUP_RESULTS, resultLabel,
+  loadRepairs, partsOf, stageOf, repairWorkbook, repairDays, STAGES, PART_STATES, SALE_RESULTS, RENTAL_SALE_RESULTS, GIVEUP_RESULTS, resultLabel,
   saveDiagnosis, addPart, updateParts, completeRepair, finishRepair, OPEN,
 } from '../services/repairService.js';
 
@@ -196,7 +197,7 @@ export default {
   async render(el, params) {
     let tab = '진행'; let page = 1; let stage = ''; let q = '';
     el.innerHTML = `
-      <div class="page-head"><div><h2>수리</h2><p>검수에서 "수리 진행"으로 넘어온 불량·파손 제품과 대여 장비를 고쳐 다시 판매(대여)하기까지 관리합니다. 진단 → 부품 발주 → 부품 도착 → 수리 완료 → 판매 등록</p></div></div>
+      <div class="page-head"><div><h2>수리</h2><p>검수에서 "수리 진행"으로 넘어온 불량·파손 제품과 대여 장비를 고쳐 다시 판매(대여)하기까지 관리합니다. 진단 → 부품 발주 → 부품 도착 → 수리 완료 → 판매 등록</p></div><span class="spacer"></span><button class="btn" data-export>엑셀로 내보내기</button></div>
       <div class="kpis" data-kpis></div>
       <div class="card">
         <div class="tabs"><button data-tab="진행">진행 중</button><button data-tab="끝남">끝난 건</button><button data-tab="전체">전체</button>
@@ -239,6 +240,17 @@ export default {
     draw();
     el.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; page = 1; stage = ''; draw(); } });
     el.querySelector('[data-kpis]').addEventListener('click', (e) => { const b = e.target.closest('[data-stage]'); if (!b) return; const k = b.dataset.stage; stage = stage === k ? '' : k; tab = k === 'done' ? '끝남' : '진행'; page = 1; draw(); });
+    el.querySelector('[data-export]').addEventListener('click', async () => {
+      // 지금 보이는 목록(탭·지표·검색 조건) 그대로
+      let list = (state.repairs || []).map((r) => ({ r, s: stageOf(r) }));
+      if (tab === '진행') list = list.filter((x) => OPEN.includes(x.r.status)); else if (tab === '끝남') list = list.filter((x) => !OPEN.includes(x.r.status));
+      if (stage === 'done') list = list.filter((x) => x.r.status === '완료' && String(x.r.doneDate).startsWith(dateString().slice(0, 7)));
+      else if (stage !== '') list = list.filter((x) => String(x.s.key) === stage);
+      if (q) { const k = q.toUpperCase(); list = list.filter(({ r }) => [r.id, r.sourceId, r.itemCode, what(r), prod(r.productId)?.name, r.symptom, ...(state.repairParts || []).filter((p) => p.repairId === r.id).map((p) => p.name)].join(' ').toUpperCase().includes(k)); }
+      if (!list.length) { toast('내보낼 수리 건이 없습니다.', 'error'); return; }
+      try { await downloadWorkbook(`수리_${dateString()}.xlsx`, repairWorkbook(list.map((x) => x.r).sort((a, b) => a.id.localeCompare(b.id)))); toast(`${fmtNumber(list.length)}건을 수리 목록·부품 내역 시트로 내보냈습니다.`, 'success'); }
+      catch (err) { toast(err.message, 'error'); }
+    });
     el.querySelector('[data-q]').addEventListener('input', (e) => { q = e.target.value.trim(); page = 1; draw(); });
     el.querySelector('[data-table]').addEventListener('click', (e) => { const tr = e.target.closest('tbody tr'); const id = tr?.querySelector('[data-open]')?.dataset.open; if (id) openRepair(id); });
     unsubscribe = onStateChange(() => { if (!state.repairs || !state.repairParts) loadRepairs().then(draw); else draw(); });

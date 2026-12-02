@@ -55,6 +55,23 @@ export async function repairSummary() {
   return { open: open.length, late: stages.filter((s) => s.late).length, sale: stages.filter((s) => s.key === 4).length, needOrder: stages.filter((s) => s.key === 1).length };
 }
 
+/** 엑셀 내보내기: 시트 1 수리 목록, 시트 2 부품 내역 */
+export function repairWorkbook(list) {
+  const pname = (pid) => state.products.find((p) => p.id === pid);
+  const wh = (id) => state.warehouses.find((w) => w.id === id)?.name || id || '';
+  const rows = list.map((r) => {
+    const ps = partsOf(r.id);
+    return [r.id, r.acceptDate, r.sourceType, r.sourceId, r.sourceType === '대여' ? r.itemCode : pname(r.productId)?.groupId || '', r.sourceType === '대여' ? '' : pname(r.productId)?.name || '',
+      wh(r.warehouseId), r.symptom, r.diagnosis, stageOf(r, ps).label, ps.map((p) => `${p.name}×${p.qty}(${p.state})`).join(', '),
+      ps.reduce((a, p) => a + (p.unitCost || 0) * (p.qty || 0), 0), r.repairer, r.content, r.repairedDate, resultLabel(r.result), r.doneDate, repairDays(r)];
+  });
+  const parts = list.flatMap((r) => (state.repairParts || []).filter((p) => p.repairId === r.id).map((p) => [r.id, p.name, pname(p.productId)?.groupId || '', p.qty, p.procure === '재고' ? '재고 사용' : '발주', p.state, p.orderDate, p.supplier, p.eta, p.arrivedDate, p.unitCost, (p.unitCost || 0) * (p.qty || 0), p.memo]));
+  return [
+    { name: '수리 목록', header: ['수리ID', '접수일', '원천', '원천번호', '모델·장비', '제품명', '창고', '증상', '진단', '단계', '부품', '부품비', '수리자', '수리 내용', '수리 완료일', '판매처리', '완료일', '경과일'], rows },
+    { name: '부품 내역', header: ['수리ID', '부품', '모델코드', '수량', '조달', '상태', '발주일', '발주처', '도착 예정일', '도착일', '단가', '금액', '메모'], rows: parts },
+  ];
+}
+
 async function freshRow(sheet, row, label) {
   const cur = await table.readRow(sheet, row._row);
   if (!cur || cur.id !== row.id || cur.version !== row.version) throw new ApiError('conflict', `다른 사용자가 먼저 이 ${label}을(를) 바꿨습니다. 새로고침한 뒤 다시 확인해 주세요.`);

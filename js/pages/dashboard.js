@@ -6,6 +6,8 @@ import { ledgerSummary, ledgerBetween, groupByTxn } from '../services/transactio
 import { openModal, toast } from '../components/modal.js';
 import { linkedFile, openDriveBook, readAllSchedules, newSheetNames } from '../services/unloadingService.js';
 import { repairSummary } from '../services/repairService.js';
+import { loadFreight, freightSummary, isClaimTarget, claimStatus } from '../services/freightService.js';
+import { loadRma } from '../services/rmaService.js';
 import { navigate } from '../core/router.js';
 import { dateString } from '../utils/formatter.js';
 import { openTxnDetail, aggregateDaily, openDayProduct } from './transactions.js';
@@ -65,6 +67,7 @@ export default {
       <div data-backup></div>
       <div data-unload></div>
       <div data-repair></div>
+      <div data-claim></div>
       <div class="kpis">
         <div class="card kpi click" data-go="#/inventory" title="재고관리로 이동"><div class="label">총 재고 수량</div><div class="value num">${fmtNumber(totalStock())}</div><div class="sub">일반재고, 전체 창고 합계</div></div>
         <div class="card kpi click" data-go="#/products" title="제품관리로 이동"><div class="label">전체 제품 수</div><div class="value num">${fmtNumber(activeProducts.length)}</div><div class="sub">사용 중 · 중지 ${fmtNumber(state.products.length - activeProducts.length)}</div></div>
@@ -116,6 +119,17 @@ export default {
         ${x.needOrder ? `<span class="chip danger">부품 발주 필요 ${fmtNumber(x.needOrder)}</span>` : ''}${x.late ? `<span class="chip danger">부품 지연 ${fmtNumber(x.late)}</span>` : ''}${x.sale ? `<span class="chip info">판매 등록 대기 ${fmtNumber(x.sale)}</span>` : ''}
         <span class="spacer"></span><a href="#/repairs">수리 보기</a></div>`;
     }).catch((e) => console.warn('대시보드 수리 요약 실패 (수리 화면에서 확인)', e));
+    // 배송비 청구: 운임을 넣었는데 아직 청구하지 않은 청구 대상 건, 입금 대기
+    Promise.all([loadRma(), loadFreight()]).then(() => {
+      const box = el.querySelector('[data-claim]'); if (!box) return;
+      const todo = (state.rma || []).filter((r) => isClaimTarget(r) && claimStatus(r) === '미청구' && freightSummary(r).total > 0);
+      const wait = (state.rma || []).filter((r) => claimStatus(r) === '청구함');
+      if (!todo.length && !wait.length) return;
+      const amt = (list) => list.reduce((a, r) => a + (r.claimAmount || freightSummary(r).total), 0);
+      box.innerHTML = `<div class="notice" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><strong>배송비 청구</strong>
+        ${todo.length ? `<span class="chip danger">미청구 ${fmtNumber(todo.length)}건 · ${fmtNumber(amt(todo))}원</span>` : ''}${wait.length ? `<span class="chip info">입금 대기 ${fmtNumber(wait.length)}건 · ${fmtNumber(amt(wait))}원</span>` : ''}
+        <span class="spacer"></span><a href="#/returns?tab=freight">청구 목록 보기</a></div>`;
+    }).catch((e) => console.warn('대시보드 배송비 청구 요약 실패 (반품/교환 화면에서 확인)', e));
     el.querySelector('[data-backup]').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-backup-now]'); if (!btn) return;
       btn.disabled = true; btn.textContent = '백업하는 중…';

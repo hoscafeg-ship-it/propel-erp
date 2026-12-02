@@ -22,6 +22,7 @@ export const CLEAR_SHEETS = [
   [SHEET.ORDERS, '주문 상세'],
   [SHEET.RMA, '반품/교환'],
   [SHEET.INSPECTIONS, '검수'],
+  [SHEET.RMA_FREIGHT, '반품 배송비'],
   [SHEET.REPAIRS, '수리'],
   [SHEET.REPAIR_PARTS, '수리 부품'],
   [SHEET.RENTALS, '대여 기록'],
