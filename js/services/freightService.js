@@ -141,8 +141,24 @@ async function receiptFolder() {
   return f.id;
 }
 
+/** 반품·교환 건마다 하위 폴더: "PROPEL ERP 영수증 / R000123_반품_홍길동" (이미 있으면 그 폴더) */
+async function rmaFolder(rma, parentId) {
+  // 매번 드라이브에서 찾음 (휴지통에 버린 폴더는 안 찾음 → 새로 만듦)
+  let id = '';
+  try {
+    const found = await driveApi.findByAppProperty('propelRma', rma.id);
+    id = found[0]?.id || '';
+  } catch (e) { console.warn('반품 폴더 찾기 실패 — 새로 만듦', e); }
+  if (!id) {
+    const label = String(rma.receiver || rma.productName || '').replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 20);
+    const name = [rma.id, rma.type, label].filter(Boolean).join('_');
+    id = (await driveApi.createFolder(name, { propel: 'rmaReceipts', propelRma: rma.id }, parentId ? [parentId] : [])).id;
+  }
+  return id;
+}
+
 /**
- * 영수증 올리기 → 운임 줄에 연결. 파일 이름: 접수번호_구분_일자.확장자
+ * 영수증 올리기 → 운임 줄에 연결. 반품·교환 건마다 폴더를 만들어 그 안에 저장. 파일 이름: 접수번호_구분_일자.확장자
  * 다른 직원도 볼 수 있게 "링크가 있는 사람 보기"로 공유(검색에는 안 나옴)
  */
 export async function attachReceipt(rma, line, file) {
@@ -153,15 +169,21 @@ export async function attachReceipt(rma, line, file) {
   if (isLocked(rma)) throw new ApiError('validation', `이미 "${claimStatus(rma)}" 상태라 영수증을 바꿀 수 없습니다.`);
   const ext = up.type === 'application/pdf' ? 'pdf' : up.type === 'image/png' ? 'png' : 'jpg';
   const name = `${rma.id}_${line.kind}_${(line.date || dateString()).replace(/-/g, '')}_${line.id}.${ext}`;
-  let folder = '';
-  try { folder = await receiptFolder(); } catch (e) { console.warn('영수증 폴더를 만들지 못해 드라이브 최상위에 올림', e); }
+  const pickFolder = async () => {
+    let root = '';
+    try { root = await receiptFolder(); } catch (e) { console.warn('영수증 폴더를 만들지 못함', e); }
+    try { return await rmaFolder(rma, root); } catch (e) { console.warn('반품 폴더를 만들지 못해 영수증 폴더에 바로 올림', e); return root; }
+  };
+  const forget = () => { try { localStorage.removeItem(`${FOLDER_KEY}.${who()}`); } catch { /* 다음 줄에서 다시 찾음 */ } };
+  const meta = (folder) => ({ name, mimeType: up.type, parents: folder ? [folder] : [], appProperties: { propel: 'receipt', rmaId: rma.id, freightId: line.id } });
+  const folder = await pickFolder();
   let f;
   try {
-    f = await driveApi.upload(up, { name, mimeType: up.type, parents: folder ? [folder] : [], appProperties: { propel: 'receipt', rmaId: rma.id, freightId: line.id } });
+    f = await driveApi.upload(up, meta(folder));
   } catch (e) {
     if (folder && (e.status === 404 || e.status === 403)) { // 기억한 폴더가 지워졌으면 새로 만들어 다시
-      try { localStorage.removeItem(`${FOLDER_KEY}.${who()}`); } catch { /* 무시해도 다음 줄에서 새로 만듦 */ }
-      f = await driveApi.upload(up, { name, mimeType: up.type, parents: [await receiptFolder()], appProperties: { propel: 'receipt', rmaId: rma.id, freightId: line.id } });
+      forget();
+      f = await driveApi.upload(up, meta(await pickFolder()));
     } else throw e;
   }
   try { await driveApi.shareByLink(f.id); } catch (e) { console.warn('영수증 링크 공유 실패 — 올린 사람만 볼 수 있음', e); }

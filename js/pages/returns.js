@@ -16,6 +16,7 @@ import { navigate } from '../core/router.js';
 import { openTxnDetail } from './transactions.js';
 import { printRmaLabels } from '../components/labelPrint.js';
 import { mountFreightBox, claimChip } from '../components/rmaFreight.js';
+import { printFreightReport } from '../components/freightReport.js';
 import { loadFreight, freightOf, freightSummary, isClaimTarget, claimStatus, markClaimed, claimWorkbook, CLAIM_STATUSES } from '../services/freightService.js';
 
 const TABS = [['open', '진행 중'], ['입고대기', '입고대기'], ['pre', '선발송·입고 대기'], ['입고완료', '입고완료'], ['처리완료', '처리완료'], ['취소', '취소'], ['all', '전체'], ['freight', '배송비 청구']];
@@ -270,6 +271,7 @@ export default {
           <button class="btn" type="button" data-print>검수 라벨 인쇄</button>
           <select class="input" name="claim" data-freight-only hidden><option value="">전체 청구 상태</option>${CLAIM_STATUSES.map((x) => `<option ${x === f.claim ? 'selected' : ''}>${x}</option>`).join('')}</select>
           <button class="btn" type="button" data-claimmark data-freight-only hidden>고른 건 청구함으로</button>
+          <button class="btn" type="button" data-pdf data-freight-only hidden title="인쇄 창에서 'PDF로 저장'을 고르세요">PDF로 저장</button>
           <input class="input" type="date" name="from" value="${f.from}" style="width:auto" aria-label="접수일 부터"><input class="input" type="date" name="to" value="${f.to}" style="width:auto" aria-label="접수일 까지">
         </div>
         <div data-table><div class="loading"><div class="spinner"></div></div></div>
@@ -361,6 +363,15 @@ export default {
         return;
       }
       try { await downloadWorkbook(`반품_교환_리스트_${dateString()}.xlsx`, exportRmaSheets(list)); toast(`${fmtNumber(list.length)}건을 상호별 시트로 내보냈습니다.`, 'success'); } catch (err) { toast(err.message, 'error'); }
+    });
+    el.querySelector('[data-pdf]').addEventListener('click', () => {
+      const list = filtered();
+      if (!list.length) { toast('정리할 건이 없습니다.', 'error'); return; }
+      const chosen = list.filter((r) => picked.has(r.id));
+      const out = chosen.length ? chosen : list;
+      const desc = [f.claim || '전체 청구 상태', chosen.length ? '고른 건만' : '', f.q ? `검색 "${f.q}"` : ''].filter(Boolean).join(' · ');
+      printFreightReport(out, { title: desc });
+      toast('인쇄 창에서 대상을 "PDF로 저장"으로 고르세요.', 'info');
     });
     const printBtn = el.querySelector('[data-print]');
     const paintPick = () => { printBtn.textContent = picked.size ? `검수 라벨 인쇄 (${picked.size})` : '검수 라벨 인쇄'; };

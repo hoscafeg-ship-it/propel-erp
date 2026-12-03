@@ -8,6 +8,8 @@ import {
   claimStatus, isClaimTarget, isLocked, FREIGHT_KINDS, CLAIM_STATUSES, CLAIM_TO,
 } from '../services/freightService.js';
 
+import { printFreightReport } from './freightReport.js';
+
 const CARRIERS = ['CJ대한통운', '한진택배', '롯데택배', '우체국택배', '로젠택배', '경동택배', '대신택배', '일양로지스', '화물'];
 const won = (n) => `${fmtNumber(n || 0)}원`;
 export const CLAIM_CHIP = { 미청구: 'warn', 청구함: 'info', 입금완료: 'ok', 일부입금: 'acc', 반려: 'danger', 청구안함: 'mute' };
@@ -71,7 +73,7 @@ export function mountFreightBox(container, rmaId) {
             <td class="r" style="white-space:nowrap">${locked ? '' : `<button type="button" class="btn sm" data-rf="edit" data-id="${escapeHtml(l.id)}">수정</button> <button type="button" class="btn sm" data-rf="del" data-id="${escapeHtml(l.id)}">삭제</button>`}</td></tr>`)).join('')}
         ${editing === 'new:기타' ? form(null, '기타') : ''}
       </tbody></table></div>
-      ${locked ? '' : '<div style="margin-top:6px"><button type="button" class="btn sm" data-rf="new" data-kind="기타">+ 운임 추가</button> <span class="td-sub">영수증은 사진을 찍어 올리면 자동으로 작게 줄여 구글 드라이브에 보관합니다.</span></div>'}
+      <div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">${locked ? '' : '<button type="button" class="btn sm" data-rf="new" data-kind="기타">+ 운임 추가</button>'}<button type="button" class="btn sm" data-rf="pdf" title="인쇄 창에서 'PDF로 저장'을 고르세요">PDF로 저장</button>${locked ? '' : ' <span class="td-sub">영수증은 사진을 찍어 올리면 자동으로 작게 줄여 구글 드라이브에 보관합니다.</span>'}</div>
       <datalist id="rf-carriers">${CARRIERS.map((c) => `<option value="${c}">`).join('')}</datalist>
 
       <div class="rf-claim">
@@ -109,6 +111,7 @@ export function mountFreightBox(container, rmaId) {
     if (act === 'edit') { editing = line.id; draw(); return; }
     if (act === 'close') { editing = null; draw(); return; }
     if (act === 'view') { openReceipt(line); return; }
+    if (act === 'pdf') { run(b, async () => { await printFreightReport([r], { title: `${r.id} 배송비 청구 자료`, images: true }); toast('인쇄 창에서 대상을 "PDF로 저장"으로 고르세요.', 'info'); }); return; }
     if (act === 'save') {
       run(b, async () => {
         const old = editing.startsWith('new:') ? null : state.rmaFreight.find((x) => x.id === editing);

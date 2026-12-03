@@ -150,8 +150,8 @@ export const driveApi = {
     return request(`${GOOGLE.driveBase}/${id}/copy?fields=id,name,webViewLink`, { method: 'POST', body: JSON.stringify({ name, appProperties }) });
   },
   /** 폴더 만들기 (영수증 보관용) */
-  createFolder(name, appProperties = {}) {
-    return request(`${GOOGLE.driveBase}?fields=id,name,webViewLink`, { method: 'POST', body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', appProperties }) });
+  createFolder(name, appProperties = {}, parents = []) {
+    return request(`${GOOGLE.driveBase}?fields=id,name,webViewLink`, { method: 'POST', body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', appProperties, ...(parents.length ? { parents } : {}) }) });
   },
   /** 파일 올리기 (multipart). parents 가 없으면 내 드라이브 최상위 */
   upload(blob, { name, mimeType, parents = [], appProperties = {} }) {

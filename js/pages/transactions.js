@@ -359,7 +359,8 @@ function renderEntry(box, isIn) {
         companyCode: get('company').value,
       };
       const rcv = isIn ? null : { channel: get('channel').value.trim() || base.partner, receiver: get('receiver').value.trim(), mobile: get('mobile').value.trim(), address: get('address').value.trim() };
-      const res = rcv && (rcv.receiver || rcv.mobile || rcv.address)
+      // 출고는 받는 사람 정보가 비어 있어도 주문 상세에 남김 (주문 상세·반품 접수에서 찾을 수 있게)
+      const res = rcv
         ? await allowingNegative((neg) => postOutWithOrders({ ...base, allowNegative: neg, items: base.items.map((i) => ({ ...i, refNo: base.refNo, order: { ...rcv, orderNo: base.refNo, productName: state.products.find((p) => p.id === i.productId)?.name || '' } })) }))
         : await allowingNegative((neg) => postInOut({ ...base, allowNegative: neg }));
       state.lastCompany = get('company').value || state.lastCompany;
@@ -697,6 +698,14 @@ function renderBulk(box, isIn) {
           <label class="td-sub" style="display:flex;gap:4px;align-items:center;padding-bottom:10px"><input type="checkbox" data-relinkall ${sameRaw.length > 1 ? 'checked' : ''}> 같은 상품명 ${sameRaw.length}줄 모두</label>
           <button class="btn" type="button" data-dorelink>연결 바꾸기</button>
         </div>
+        <div data-newbox hidden style="margin-top:8px;padding:10px;border:1px dashed var(--line,#ccc);border-radius:8px">
+          <p class="td-sub" style="margin:0 0 6px">없는 모델코드입니다. <strong>새 제품으로 등록</strong>하고 이 줄을 연결합니다.</p>
+          <div class="form-grid">
+            <label class="field full"><span>제품명</span><input class="input" data-nf="name" value="${escapeHtml(draftName(r.raw))}"></label>
+            <label class="field"><span>브랜드</span><select class="input" data-nf="brandCode">${codeOptions('BRAND', p.brandCode)}</select></label>
+            <label class="field"><span>분류</span><select class="input" data-nf="categoryCode">${codeOptions('CATEGORY', p.categoryCode)}</select></label>
+          </div>
+        </div>
         ${saved.length ? `<p class="td-sub">이 상품명은 이미 제품사전에 ${p.groupId}로 저장돼 있습니다. 연결을 바꾸면 사전도 함께 고칩니다.</p>` : ''}
         ${mine ? `<h3 class="section-title">2. 이 화면에서 만든 제품 정보 고치기</h3>
         <div class="form-grid">
@@ -712,7 +721,14 @@ function renderBulk(box, isIn) {
     : `<p class="td-sub">이 제품(${escapeHtml(p.groupId)})은 이 화면에서 만든 제품이 아니라 여기서는 연결만 바꿀 수 있습니다. 제품 정보는 제품관리에서 고쳐 주세요.</p>`}`,
       actions: [{ label: '닫기' }],
     });
-    const hint = () => { const t = existingOf(m.body.querySelector('[data-relink]').value); m.body.querySelector('[data-relinkhint]').textContent = t ? `${t.name.slice(0, 30)}` : (m.body.querySelector('[data-relink]').value.trim() ? '없는 코드입니다' : ''); };
+    const hint = () => {
+      const code = m.body.querySelector('[data-relink]').value.trim();
+      const t = existingOf(code);
+      const isNew = !t && !!code;
+      m.body.querySelector('[data-relinkhint]').textContent = t ? `${t.name.slice(0, 30)}` : (isNew ? '없는 코드 → 새 제품으로 등록' : '');
+      m.body.querySelector('[data-newbox]').hidden = !isNew;
+      m.body.querySelector('[data-dorelink]').textContent = isNew ? '새 제품 등록 후 연결' : '연결 바꾸기';
+    };
     m.body.querySelector('[data-relink]').addEventListener('input', hint);
     m.body.querySelector('[data-relink]').addEventListener('change', hint);
     /** 사전에 이미 저장된 상품명이면 새 모델로 바꿔 저장 */
@@ -723,10 +739,23 @@ function renderBulk(box, isIn) {
       return olds.length;
     };
     m.body.querySelector('[data-dorelink]').addEventListener('click', async (e) => {
-      const t = existingOf(m.body.querySelector('[data-relink]').value);
-      if (!t) { m.setError('연결할 제품을 목록에서 골라 주세요.'); return; }
+      const code = m.body.querySelector('[data-relink]').value.trim();
+      let t = existingOf(code);
+      if (!code) { m.setError('연결할 모델코드를 고르거나, 새로 만들 모델코드를 입력해 주세요.'); return; }
       e.target.disabled = true;
       try {
+        if (!t) {
+          // 없는 코드 → 새 제품으로 등록
+          const nv = (k) => m.body.querySelector(`[data-nf=${k}]`).value.trim();
+          const item = { groupId: code.toUpperCase(), name: nv('name'), brandCode: nv('brandCode'), categoryCode: nv('categoryCode') };
+          item.kind = item.categoryCode === 'CT98' ? '악세사리' : '본제품';
+          if (!item.name) throw new Error('제품명을 입력해 주세요.');
+          if (state.products.some((x) => x.active !== 'N' && x.name === item.name)) throw new Error(`같은 제품명이 이미 있습니다: "${item.name.slice(0, 40)}". 구별되게 고쳐 주세요.`);
+          const res = await quickCreateProducts([item]);
+          if (res.errors.length || !res.created.length) throw new Error(`새 제품을 등록하지 못했습니다. ${res.errors.map((x) => x.msg || x.message || x).join(' ')}`.trim());
+          t = res.created[0];
+          createdIds.add(t.id);
+        }
         const targets = m.body.querySelector('[data-relinkall]').checked ? sameRaw : [i];
         targets.forEach((k) => Object.assign(rows[k], { productId: t.id, method: '수동선택', candidates: null, canLearn: true, learn: true }));
         const n = await fixDictionary([...new Set(targets.map((k) => rows[k].raw))], t.groupId);
