@@ -270,7 +270,7 @@ export async function quickCreateProducts(items, { note = '주문 파일에서 �
     const list = [...fresh];
     const ok = []; const errors = [];
     items.forEach((it) => {
-      const raw = { ...it, barcode: '', safetyStock: '0', baseSafetyStock: '0', active: 'Y', note };
+      const raw = { barcode: '', safetyStock: '0', baseSafetyStock: '0', ...it, active: 'Y', note };
       const errs = validateProduct(raw, { products: list });
       if (Object.keys(errs).length) { errors.push({ groupId: it.groupId, msg: Object.values(errs).join(' ') }); return; }
       const next = normalize(raw);

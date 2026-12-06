@@ -133,7 +133,7 @@ function openDetail(r) {
         <dt>등록 경로</dt><dd class="td-sub">${escapeHtml(r.source || '')}</dd>
       </dl>
       <div data-freight style="margin-top:16px"></div>`,
-    actions: [{ label: '닫기' }, {
+    actions: [{ label: '닫기' }, { label: '불량 발주 추가', onClick: () => { location.hash = `#/defects?rma=${encodeURIComponent(r.id)}`; } }, {
       label: '내용 저장', variant: 'primary', submit: true,
       // 배송비 칸에서 저장하면 버전이 바뀌므로 항상 최신 건으로
       async onClick({ body }) { await updateRmaInfo(latest(r), readForm(body.querySelector('.form-grid'))); toast('저장했습니다.', 'success'); return true; },

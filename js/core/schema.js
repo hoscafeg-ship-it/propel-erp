@@ -19,6 +19,7 @@ export const SHEET = {
   RMA: '반품교환',
   INSPECTIONS: '검수',
   RMA_FREIGHT: '반품배송비',
+  DEFECT_ORDERS: '불량발주',
   REPAIRS: '수리',
   REPAIR_PARTS: '수리부품',
   RENTALS: '대여',
@@ -132,6 +133,13 @@ export const COLUMNS = {
     c('id', '운임ID'), c('rmaId', '접수번호'), c('kind', '구분'), c('amount', '금액', 'int'), c('carrier', '택배사'),
     c('trackingNo', '송장번호'), c('date', '일자'), c('fileId', '영수증파일ID'), c('fileName', '영수증이름'),
     c('fileType', '영수증종류'), c('fileLink', '영수증링크'), c('memo', '메모'), c('active', '사용여부'), ...AUDIT,
+  ],
+  // 불량 발주: 해외 공급사에 초기 불량·반품 수리용으로 요청하는 제품·부품 한 줄
+  [SHEET.DEFECT_ORDERS]: [
+    c('id', '발주ID'), c('kind', '구분'), c('sourceType', '연결구분'), c('sourceId', '연결번호'), c('productId', '제품ID'),
+    c('itemCode', '모델코드'), c('itemName', '품목'), c('qty', '수량', 'int'), c('defect', '불량내용'), c('supplier', '공급사'),
+    c('status', '상태'), c('orderDate', '발주일'), c('shipInfo', '선적정보'), c('eta', '도착예정일'), c('arrivedDate', '도착일'),
+    c('doneDate', '종결일'), c('result', '처리결과'), c('memo', '메모'), ...AUDIT,
   ],
   [SHEET.INSPECTIONS]: [
     c('id', '검수ID'), c('sourceType', '원천'), c('sourceId', '원천번호'), c('productId', '제품ID'), c('assetId', '대여장비코드'),
@@ -260,6 +268,7 @@ export const SEED = {
     ['마지막검수번호', '0', '검수ID 발급용 (수정 금지)'],
     ['마지막수리번호', '0', '수리ID 발급용 (수정 금지)'],
     ['마지막운임번호', '0', '반품 배송비 운임ID 발급용 (수정 금지)'],
+    ['마지막불량발주번호', '0', '불량 발주ID 발급용 (수정 금지)'],
     ['마지막수리부품번호', '0', '수리 부품줄ID 발급용 (수정 금지)'],
     ['마지막대여번호', '0', '대여번호 발급용 (수정 금지)'],
     ['주문상세마지막행', '', '주문상세 시트 마지막 행, 빠른 검색용 (수정 금지)'],

@@ -137,9 +137,9 @@ export const sheetsApi = {
 
 // ---------- Drive API ----------
 export const driveApi = {
-  async findByAppProperty(key, value) {
+  async findByAppProperty(key, value, pageSize = 10) {
     const q = `appProperties has { key='${key}' and value='${value}' } and trashed=false`;
-    const p = new URLSearchParams({ q, fields: 'files(id,name,modifiedTime)', orderBy: 'modifiedTime desc', pageSize: '10' });
+    const p = new URLSearchParams({ q, fields: 'files(id,name,modifiedTime,createdTime)', orderBy: 'modifiedTime desc', pageSize: String(pageSize) });
     const res = await request(`${GOOGLE.driveBase}?${p}`);
     return res.files || [];
   },

@@ -9,6 +9,7 @@ import { sheetsApi } from '../services/api.js';
 import { openModal } from '../components/modal.js';
 import { archiveStatus, previewArchive, archiveYear, archiveUrl, CELL_LIMIT } from '../services/archiveService.js';
 import { previewReset, resetRecords, CONFIRM_WORD } from '../services/resetService.js';
+import { listBackups, previewRestore, restoreBackup, RESTORE_WORD } from '../services/restoreService.js';
 
 export default {
   title: '시스템 설정',
@@ -49,6 +50,7 @@ export default {
         <div class="list-row"><div class="grow"><div class="td-main">데이터 새로고침</div><div class="td-sub">다른 사용자가 바꾼 내용을 다시 불러옵니다.</div></div><button class="btn" data-act="reload">새로고침</button></div>
         <div class="list-row"><div class="grow"><div class="td-main">구조 점검</div><div class="td-sub">빠진 시트를 추가하고 머리글이 설계와 같은지 확인합니다. 기존 데이터는 바꾸지 않습니다.</div></div><button class="btn" data-act="check">점검 실행</button></div>
         <div class="list-row"><div class="grow"><div class="td-main">백업</div><div class="td-sub">현재 데이터베이스의 사본을 내 드라이브에 만듭니다.</div></div><button class="btn" data-act="backup">사본 만들기</button></div>
+        <div class="list-row"><div class="grow"><div class="td-main">백업 불러오기</div><div class="td-sub">예전에 만든 백업 사본의 내용으로 장부를 되돌립니다. 되돌리기 전에 지금 상태를 사본으로 먼저 저장합니다.</div></div><button class="btn" data-act="restore">백업 불러오기…</button></div>
         <div class="list-row"><div class="grow"><div class="td-main">기록 초기화</div><div class="td-sub">시험으로 쌓인 거래·재고·주문·반품·검수·대여·자산 기록을 지우고 새로 시작합니다. 제품·제품사전·창고·상호·설정은 그대로 둡니다. 먼저 백업 사본을 만듭니다.</div></div><button class="btn danger" data-act="reset">기록 초기화…</button></div>
         <div class="list-row"><div class="grow"><div class="td-main">연결 해제</div><div class="td-sub">이 브라우저에서 데이터베이스 연결과 로그인을 해제합니다. 드라이브의 데이터는 그대로 남습니다.</div></div><button class="btn danger" data-act="disconnect">연결 해제</button></div>
         <div class="list-row"><div class="grow"><div class="td-main">OAuth 클라이언트 ID 다시 입력</div><div class="td-sub">Google Cloud 설정을 바꿨을 때 사용합니다.</div></div><button class="btn" data-act="client">다시 입력</button></div>
@@ -159,6 +161,7 @@ export default {
           el.querySelector('[data-report]').innerHTML = `<div class="notice">백업을 만들었습니다: <a href="${escapeHtml(copy.webViewLink || '#')}" target="_blank" rel="noopener">${escapeHtml(copy.name)}</a></div>`;
         }
         if (act === 'reset') await openResetDialog();
+        if (act === 'restore') await openRestoreDialog();
         if (act === 'disconnect') {
           if (await confirmDialog('이 브라우저에서 연결을 해제할까요?', { confirmLabel: '연결 해제', danger: true })) ctx.onDisconnect?.();
         }
@@ -175,6 +178,54 @@ export default {
 };
 
 /** 기록 초기화 창: 지울 것·남길 것을 보여 주고, 확인 글자를 입력해야 실행 */
+async function openRestoreDialog() {
+  const list = await listBackups();
+  if (!list.length) { toast('불러올 백업 사본이 없습니다. 먼저 "사본 만들기"로 백업을 만들어 주세요.', 'error'); return null; }
+  const when = (f) => String(f.createdTime || f.modifiedTime || '').replace('T', ' ').slice(0, 16);
+  let chosen = null;
+  const m = openModal({
+    title: '백업 불러오기',
+    wide: true,
+    body: `<div class="notice warn" style="margin-top:0">고른 백업 시점 <strong>이후에 입력한 거래·주문·반품 등은 모두 사라지고</strong> 장부가 그때 상태로 돌아갑니다. 시작하면 지금 상태를 <strong>"복원 전" 사본</strong>으로 먼저 저장하므로, 잘못 되돌렸을 때는 그 사본을 다시 불러오면 됩니다.</div>
+      <label class="field"><span>불러올 백업 (내가 만든 사본, 최근 것부터)</span><select class="input" data-pick><option value="">— 백업을 고르세요 —</option>${list.map((f) => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)} · ${escapeHtml(when(f))}</option>`).join('')}</select></label>
+      <div data-pv style="margin-top:8px"></div>
+      <ul class="td-sub" style="line-height:1.8;padding-left:18px">
+        <li>장부 파일은 그대로이고 내용만 바뀌므로, 다른 직원은 연결을 바꿀 필요 없이 <strong>새로고침</strong>만 하면 됩니다.</li>
+        <li>시스템로그는 지우지 않습니다. 거래·주문 번호는 겹치지 않게 이어서 발급됩니다.</li>
+        <li>다른 직원이 입출고하지 않을 때 하세요. 기록이 많으면 1~2분 걸릴 수 있습니다.</li>
+      </ul>
+      <label class="field" style="max-width:360px"><span>계속하려면 <strong>${escapeHtml(RESTORE_WORD)}</strong>를 입력하세요</span><input class="input" data-word autocomplete="off" placeholder="${escapeHtml(RESTORE_WORD)}"></label>
+      <div data-steps style="margin-top:10px"></div>`,
+    actions: [{ label: '취소' }, {
+      label: '복원 전 사본 만들고 불러오기', variant: 'danger',
+      async onClick({ body }) {
+        if (!chosen) throw new Error('불러올 백업을 골라 주세요.');
+        const word = body.querySelector('[data-word]').value;
+        if (word.trim() !== RESTORE_WORD) throw new Error(`확인 칸에 "${RESTORE_WORD}"를 정확히 입력해 주세요.`);
+        const steps = body.querySelector('[data-steps]');
+        const res = await restoreBackup(chosen, word, (msg) => { steps.innerHTML += `<div class="td-sub">✓ ${escapeHtml(msg)}</div>`; });
+        toast(`"${res.title}" 시점으로 되돌렸습니다. 복원 전 사본: ${res.safety?.name || ''}. 다른 직원은 새로고침해 주세요.`, 'success');
+        return true;
+      },
+    }],
+  });
+  m.body.querySelector('[data-pick]').addEventListener('change', async (e) => {
+    chosen = null;
+    const pvEl = m.body.querySelector('[data-pv]');
+    if (!e.target.value) { pvEl.innerHTML = ''; return; }
+    pvEl.innerHTML = '<div class="td-sub">백업 내용 확인 중…</div>';
+    try {
+      const pv = await previewRestore(e.target.value);
+      chosen = e.target.value;
+      const changed = pv.sheets.filter((x) => x.now !== x.after);
+      pvEl.innerHTML = `<div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr><th>시트</th><th class="r">지금</th><th class="r">복원 후</th></tr></thead><tbody>
+        ${pv.sheets.map((x) => `<tr><td>${escapeHtml(x.sheet)}${x.inBackup ? '' : ' <span class="chip mute">백업에 없음 → 비움</span>'}</td><td class="r num">${fmtNumber(x.now)}</td><td class="r num ${x.now !== x.after ? 'qty-minus' : ''}">${fmtNumber(x.after)}</td></tr>`).join('')}
+      </tbody></table></div><p class="td-sub" style="margin:4px 0 0">줄 수가 바뀌는 시트 ${changed.length}개${changed.length ? '' : ' — 지금과 같아 보입니다'}.</p>`;
+    } catch (err) { pvEl.innerHTML = `<div class="notice error">${escapeHtml(err.message)}</div>`; }
+  });
+  return m;
+}
+
 async function openResetDialog() {
   const pv = await previewReset();
   const row = (label, n, keep) => `<tr><td>${escapeHtml(label)}</td><td class="r num">${fmtNumber(n)}줄</td><td>${keep ? '<span class="chip ok">남김</span>' : (n ? '<span class="chip danger">지움</span>' : '<span class="chip mute">비어 있음</span>')}</td></tr>`;
