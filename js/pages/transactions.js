@@ -697,9 +697,10 @@ function renderBulk(box, isIn) {
           <label class="field" style="min-width:220px"><span>연결할 모델코드 (검색)</span><input class="input" data-relink list="fix-models" placeholder="코드·이름으로 검색"><span class="hint" data-relinkhint></span></label>
           <label class="td-sub" style="display:flex;gap:4px;align-items:center;padding-bottom:10px"><input type="checkbox" data-relinkall ${sameRaw.length > 1 ? 'checked' : ''}> 같은 상품명 ${sameRaw.length}줄 모두</label>
           <button class="btn" type="button" data-dorelink>연결 바꾸기</button>
+          <button class="btn" type="button" data-newcode>＋ 새 코드로 등록</button>
         </div>
         <div data-newbox hidden style="margin-top:8px;padding:10px;border:1px dashed var(--line,#ccc);border-radius:8px">
-          <p class="td-sub" style="margin:0 0 6px">없는 모델코드입니다. <strong>새 제품으로 등록</strong>하고 이 줄을 연결합니다.</p>
+          <p class="td-sub" style="margin:0 0 6px" data-newmsg>위 "연결할 모델코드" 칸에 <strong>새 모델코드</strong>를 입력하고 아래 정보를 확인한 뒤 <strong>새 제품 등록 후 연결</strong>을 누르세요.</p>
           <div class="form-grid">
             <label class="field full"><span>제품명</span><input class="input" data-nf="name" value="${escapeHtml(draftName(r.raw))}"></label>
             <label class="field"><span>브랜드</span><select class="input" data-nf="brandCode">${codeOptions('BRAND', p.brandCode)}</select></label>
@@ -729,6 +730,15 @@ function renderBulk(box, isIn) {
       m.body.querySelector('[data-newbox]').hidden = !isNew;
       m.body.querySelector('[data-dorelink]').textContent = isNew ? '새 제품 등록 후 연결' : '연결 바꾸기';
     };
+    m.body.querySelector('[data-newcode]').addEventListener('click', () => {
+      const rel = m.body.querySelector('[data-relink]');
+      const guess = String(r.raw || '').trim().toUpperCase();
+      if (!rel.value.trim() || existingOf(rel.value)) rel.value = /^[A-Z0-9][A-Z0-9\-_.]{1,29}$/.test(guess) && !existingOf(guess) ? guess : '';
+      hint();
+      m.body.querySelector('[data-newbox]').hidden = false;
+      m.body.querySelector('[data-dorelink]').textContent = '새 제품 등록 후 연결';
+      rel.focus(); rel.select();
+    });
     m.body.querySelector('[data-relink]').addEventListener('input', hint);
     m.body.querySelector('[data-relink]').addEventListener('change', hint);
     /** 사전에 이미 저장된 상품명이면 새 모델로 바꿔 저장 */
