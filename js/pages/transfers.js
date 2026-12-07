@@ -9,7 +9,8 @@ import { postTransfer } from '../services/transactionService.js';
 import { uuid } from '../utils/idGenerator.js';
 import { renderTxnHistory } from './transactions.js';
 import { parseItemLine, parseRouteLine } from '../utils/lineParser.js';
-import { resolve } from '../services/dictionaryService.js';
+import { resolve, addMappings } from '../services/dictionaryService.js';
+import { openNewProductDialog } from '../components/newProduct.js';
 import { escapeHtml, fmtNumber } from '../utils/formatter.js';
 
 /** 창고 이름 찾기: 정확히 같거나, 이름이 포함되면 (예: '남도창고' → 남도) */
@@ -105,14 +106,19 @@ export default {
             return `<option value="${escapeHtml(code)}" ${off ? 'disabled' : ''} ${it.product && p && it.product.id === p.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
           }).join('');
           return `<span class="match ${it.product ? 'm-guess' : 'm-none'}">${it.product ? '직접 선택' : `후보 ${it.candidates.length}개 · 골라 주세요`}</span>
-            <select class="input" style="margin-top:4px;max-width:340px" data-pick="${key}" aria-label="후보 선택"><option value="">— 후보 선택 —</option>${opts}</select>`;
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:4px"><select class="input" style="max-width:340px" data-pick="${key}" aria-label="후보 선택"><option value="">— 후보 선택 —</option>${opts}</select>
+            <button class="btn sm" type="button" data-edit="${key}">다른 코드</button><button class="btn sm" type="button" data-new="${key}">＋ 새 제품</button></div>`;
         }
         if (!it.product || it.typed) {
           return `<span class="match ${it.product ? 'm-guess' : 'm-none'}">${it.product ? '직접 입력' : '못 찾음 · 모델코드를 입력해 주세요'}</span>
             <div style="display:flex;gap:6px;align-items:center;margin-top:4px"><input class="input" style="max-width:220px" list="transfer-products" data-type="${key}" value="${escapeHtml(it.product ? it.product.groupId : '')}" placeholder="모델코드 입력" aria-label="모델코드 입력">
+            <button class="btn sm" type="button" data-new="${key}">＋ 새 제품</button>
             ${it.product ? `<span class="td-sub">${escapeHtml(it.product.name.slice(0, 40))}</span>` : ''}</div>`;
         }
-        return `<span class="match ${it.method === '앞부분 일치' || /추정/.test(it.method) ? 'm-guess' : 'm-dict'}">${escapeHtml(it.method)}</span> <strong>${escapeHtml(it.product.groupId)}</strong>`;
+        const guess = it.method === '앞부분 일치' || /추정/.test(it.method);
+        return `<span class="match ${guess ? 'm-guess' : 'm-dict'}">${escapeHtml(it.method)}</span> <strong>${escapeHtml(it.product.groupId)}</strong>
+          <div class="td-sub">${escapeHtml(it.product.name.slice(0, 50))}</div>
+          <div style="display:flex;gap:6px;margin-top:4px"><button class="btn sm" type="button" data-edit="${key}">✎ ${guess ? '맞는지 확인·바꾸기' : '바꾸기'}</button><button class="btn sm" type="button" data-new="${key}">＋ 새 제품</button></div>`;
       };
       const bad = groups.reduce((a, g) => a + g.items.filter((it) => !it.product).length, 0);
       const short = groups.reduce((a, g) => a + g.items.filter((it) => it.product && stockAt(it.product.id, g.from.id) < it.qty).length, 0);
@@ -146,6 +152,20 @@ export default {
       drawBulk();
     });
     bulkBox.addEventListener('click', async (e) => {
+      const ed = e.target.closest('[data-edit], [data-new]');
+      if (ed && parsed) {
+        const [gi, ii] = (ed.dataset.edit || ed.dataset.new).split(':').map(Number);
+        const it = parsed.groups[gi]?.items[ii];
+        if (!it) return;
+        if (ed.dataset.edit) { it.typed = true; it.candidates = null; drawBulk(); bulkBox.querySelector(`[data-type="${gi}:${ii}"]`)?.focus(); return; }
+        openNewProductDialog(it.text, (p) => {
+          it.product = p; it.typed = true; it.candidates = null; it.method = '새 제품'; it.learned = true;
+          const dl = el.querySelector('#transfer-products');
+          if (dl) dl.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(p.groupId)}">${escapeHtml(p.name.slice(0, 50))}</option>`);
+          drawBulk();
+        }, { note: '재고이동 화면에서 등록' });
+        return;
+      }
       if (!e.target.closest('[data-bulkpost]')) return;
       e.target.disabled = true;
       const done = [];
@@ -155,7 +175,12 @@ export default {
           const res = await allowingNegative((neg) => postTransfer({ fromId: g.from.id, toId: g.to.id, items, bizDate: get('bizDate').value, memo: '일괄 등록', requestId: `${bulkBatch}-${gi}-${shortHash(items.map((x) => `${x.productId}:${x.qty}`).join(','))}`, allowNegative: neg }));
           done.push(`${g.from.name}→${g.to.name} ${res.txnId}${res.duplicate ? ' (이미 처리됨)' : ''}`);
         }
-        toast(`이동 처리했습니다: ${done.join(', ')}`, 'success');
+        // 직접 고르거나 바꾼 줄은 제품사전에 기억 → 다음부터 그 글자로 바로 찾음
+        const learn = parsed.groups.flatMap((g) => g.items).filter((it) => (it.typed || it.method === '직접 선택') && !it.learned && it.product && it.text && it.text.toUpperCase() !== it.product.groupId)
+          .map((it) => ({ rawName: it.text, modelCode: it.product.groupId }));
+        let learned = 0;
+        if (learn.length) { try { learned = await addMappings(learn, '재고이동 확인'); } catch (err) { console.warn('사전 기억 실패', err); } }
+        toast(`이동 처리했습니다: ${done.join(', ')}${learned ? ` · 사전에 ${learned}건 기억` : ''}`, 'success');
         el.querySelector('[data-bulk]').value = ''; bulkBox.innerHTML = ''; parsed = null; bulkBatch = uuid(); bulkText = null;
         history.reload();
       } catch (err) {

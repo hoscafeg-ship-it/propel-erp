@@ -2,10 +2,9 @@
 // 입고, 출고, 창고 이동에서 함께 사용합니다.
 import { state } from '../core/state.js';
 import { escapeHtml, fmtNumber } from '../utils/formatter.js';
-import { resolve, addMappings } from '../services/dictionaryService.js';
-import { quickCreateProducts } from '../services/productService.js';
-import { toast, openModal } from './modal.js';
-import { codeOptions } from './formParts.js';
+import { resolve } from '../services/dictionaryService.js';
+import { toast } from './modal.js';
+import { openNewProductDialog } from './newProduct.js';
 
 let datalistSeq = 0;
 
@@ -79,53 +78,13 @@ export function createLineEditor({ getWarehouseId = () => '', stockLabel = '현�
     input.focus();
   }
 
-  /** 새 제품 등록 → 바로 줄에 추가. text: 입력했던 글자(모델코드·바코드·상품명) */
-  function openNewProduct(text = '') {
-    const t = String(text || '').trim();
-    const r = t ? resolve(t) : {};
-    const isBarcode = /^\d{8,14}$/.test(t);
-    const looksCode = !isBarcode && /^[A-Za-z0-9][A-Za-z0-9\-_.]{1,29}$/.test(t);
-    const code = (r.modelCode || (looksCode ? t : '')).toUpperCase();
-    const name = !looksCode && !isBarcode ? t : '';
-    const m = openModal({
-      title: '새 제품 등록',
-      body: `<div class="form-grid">
-        <label class="field"><span>모델코드 *</span><input class="input" name="groupId" value="${escapeHtml(code)}" placeholder="예: DWC100L" autocomplete="off"></label>
-        <label class="field"><span>바코드</span><input class="input" name="barcode" value="${escapeHtml(isBarcode ? t : '')}" inputmode="numeric" placeholder="없으면 비워 두세요"></label>
-        <label class="field full"><span>제품명 *</span><input class="input" name="name" value="${escapeHtml(name)}" placeholder="예: [프로펠] 충전 예초기 DWC100L"></label>
-        <label class="field"><span>브랜드</span><select class="input" name="brandCode">${codeOptions('BRAND', '')}</select></label>
-        <label class="field"><span>분류</span><select class="input" name="categoryCode">${codeOptions('CATEGORY', '')}</select></label>
-        <label class="field"><span>안전재고</span><input class="input" name="safetyStock" inputmode="numeric" placeholder="0"></label>
-        ${name ? `<label class="field full" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="remember" checked> "${escapeHtml(name.slice(0, 40))}"을(를) 제품사전에 기억 (다음부터 이 이름으로도 찾음)</label>` : ''}
-      </div><p class="td-sub" style="margin:8px 0 0">등록하면 제품관리에도 그대로 들어가고, 이 화면 품목에 1개가 추가됩니다. 나머지 정보는 나중에 제품관리에서 고칠 수 있습니다.</p>`,
-      actions: [{ label: '취소' }, {
-        label: '등록하고 추가', variant: 'primary', submit: true,
-        onClick: async ({ body }) => {
-          const v = (k) => body.querySelector(`[name=${k}]`)?.value.trim() || '';
-          const item = { groupId: v('groupId').toUpperCase(), name: v('name'), brandCode: v('brandCode'), categoryCode: v('categoryCode'), barcode: v('barcode'), safetyStock: v('safetyStock') || '0' };
-          item.kind = item.categoryCode === 'CT98' ? '악세사리' : '본제품';
-          if (!item.groupId) throw new Error('모델코드를 입력해 주세요.');
-          if (!item.name) throw new Error('제품명을 입력해 주세요.');
-          const dup = state.products.find((p) => p.active !== 'N' && (p.groupId === item.groupId || p.name === item.name || (item.barcode && p.barcode === item.barcode)));
-          if (dup) throw new Error(`이미 있는 제품입니다: ${dup.groupId} ${dup.name.slice(0, 40)}. 입력칸에 모델코드를 넣어 추가해 주세요.`);
-          const res = await quickCreateProducts([item], { note: '입출고 화면에서 등록' });
-          if (!res.created.length) throw new Error(res.errors.map((x) => x.msg).join(' ') || '등록하지 못했습니다.');
-          const p = res.created[0];
-          if (body.querySelector('[name=remember]')?.checked) {
-            try { await addMappings([{ rawName: name, modelCode: p.groupId }], '입출고 화면에서 등록'); } catch (e) { console.warn('사전 기억 실패', e); }
-          }
-          fillList();
-          add(p.id, 1);
-          hint.className = 'hint';
-          hint.textContent = `새 제품 ${p.groupId} 등록 후 추가했습니다.`;
-          input.value = '';
-          toast(`새 제품 ${p.groupId}을(를) 등록했습니다.`, 'success');
-          return true;
-        },
-      }],
-    });
-    m.body?.querySelector?.(code ? '[name=name]' : '[name=groupId]')?.focus();
-  }
+  const openNewProduct = (text) => openNewProductDialog(text, (p) => {
+    fillList();
+    add(p.id, 1);
+    hint.className = 'hint';
+    hint.textContent = `새 제품 ${p.groupId} 등록 후 추가했습니다.`;
+    input.value = '';
+  });
   el.querySelector('[data-newprod]').addEventListener('click', () => openNewProduct(input.value));
   hint.addEventListener('click', (e) => { if (e.target.closest('[data-newfromhint]')) openNewProduct(input.value); });
 
