@@ -37,7 +37,7 @@ export const MENU = [
   { path: '/returns', label: '반품/교환', icon: 'returns' },
   { path: '/inspections', label: '검수', icon: 'inspections' },
   { path: '/repairs', label: '수리', icon: 'repairs' },
-  { path: '/defects', label: '불량 발주', icon: 'defects' },
+  { path: '/defects', label: '발주', icon: 'defects' },
   { path: '/rentals', label: '대여', icon: 'rentals' },
   { path: '/adjustments', label: '재고조정', icon: 'adjustments' },
   { path: '/assets', label: '자산관리', icon: 'assets' },

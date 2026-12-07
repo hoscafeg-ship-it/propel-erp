@@ -10,7 +10,9 @@ import { totalStock } from './inventoryService.js';
 
 export const KIND_OF = (type) => (type === 'CXL' ? 'CXL' : type.split('_')[0]);
 export const IN_TYPES = ['IN_GENERAL', 'IN_PO', 'IN_RETURN', 'IN_EXCHANGE', 'IN_ETC'];
-export const OUT_TYPES = ['OUT_ONLINE', 'OUT_ROCKET', 'OUT_RETAIL', 'OUT_EXCHANGE', 'OUT_ETC'];
+export const OUT_TYPES = ['OUT_ONLINE', 'OUT_ROCKET', 'OUT_RETAIL', 'OUT_REPAIR', 'OUT_RENTAL', 'OUT_EXCHANGE', 'OUT_ETC'];
+/** 일괄 출고 줄마다 고르는 출고 유형 (짧은 이름) */
+export const ROW_OUT_TYPES = [['OUT_ONLINE', '온라인'], ['OUT_RETAIL', '소매'], ['OUT_REPAIR', '수리'], ['OUT_RENTAL', '대여'], ['OUT_ETC', '기타'], ['OUT_ROCKET', '로켓그로스'], ['OUT_EXCHANGE', '교환']];
 
 const productName = (id) => state.products.find((p) => p.id === id)?.name || id;
 const whName = (id) => state.warehouses.find((w) => w.id === id)?.name || id;

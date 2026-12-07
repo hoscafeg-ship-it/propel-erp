@@ -1,4 +1,4 @@
-// 불량 발주: 초기 불량·반품 수리용으로 해외 공급사에 요청한 제품·부품을 도착·처리까지 관리
+// 발주: 해외 공급사에 요청한 제품·부품을 도착·처리까지 관리 (사유: 불량 / 일반 / 기타)
 import { state, onStateChange } from '../core/state.js';
 import { escapeHtml, fmtNumber, dateString } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
@@ -7,7 +7,7 @@ import { downloadWorkbook } from '../utils/fileReader.js';
 import { loadRma } from '../services/rmaService.js';
 import {
   loadDefects, allRows, addDefects, updateDefect, moveDefects, defectWorkbook, isLate, ageDays,
-  DEFECT_KINDS, OPEN_STATUSES, RESULTS,
+  DEFECT_KINDS, REASONS, reasonOf, OPEN_STATUSES, RESULTS,
 } from '../services/defectService.js';
 
 const CHIP = { 발주필요: 'warn', 발주함: 'acc', 선적: 'acc', 도착: 'ok', 종결: 'mute', 취소: 'mute' };
@@ -16,19 +16,21 @@ const suppliers = () => [...new Set(allRows().map((d) => d.supplier).filter(Bool
 
 /** 등록·수정 창 */
 function openForm(d = null, preset = {}, onDone = () => {}) {
-  const v = { kind: '초기불량', qty: 1, ...preset, ...(d || {}) };
+  const v = { reason: '일반', kind: '초기불량', qty: 1, ...preset, ...(d || {}) };
+  if (d) v.reason = reasonOf(d);
   const products = state.products.filter((p) => p.active !== 'N');
   const rmaIds = (state.rma || []).slice(-300).map((r) => r.id).reverse();
   const m = openModal({
-    title: d ? `불량 발주 ${d.id}` : '불량 발주 등록',
+    title: d ? `발주 ${d.id}` : '발주 등록',
     wide: true,
     body: `<div class="form-grid">
-      <label class="field"><span>구분</span><select class="input" name="kind">${DEFECT_KINDS.map((k) => `<option ${k === v.kind ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
+      <label class="field"><span>발주 사유</span><select class="input" name="reason">${REASONS.map((k) => `<option ${k === v.reason ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
+      <label class="field" data-kindbox ${v.reason === '불량' ? '' : 'hidden'}><span>불량 구분</span><select class="input" name="kind">${DEFECT_KINDS.map((k) => `<option ${k === v.kind ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
       <label class="field"><span>연결 번호 (반품·수리·하역, 선택)</span><input class="input" name="sourceId" list="df-src" value="${escapeHtml(v.sourceId || '')}" placeholder="예: R000123"><datalist id="df-src">${rmaIds.map((x) => `<option value="${escapeHtml(x)}">`).join('')}</datalist></label>
       <label class="field"><span>모델코드 (제품이면)</span><input class="input" name="itemCode" list="df-prod" value="${escapeHtml(v.itemCode || '')}" placeholder="고르면 품목이 채워짐"><datalist id="df-prod">${products.slice(0, 3000).map((p) => `<option value="${escapeHtml(p.groupId)}">${escapeHtml(p.name)}</option>`).join('')}</datalist></label>
       <label class="field"><span>수량 *</span><input class="input" name="qty" inputmode="numeric" value="${escapeHtml(String(v.qty || ''))}"></label>
       <label class="field full"><span>품목 * (제품명 또는 부품 이름)</span><input class="input" name="itemName" value="${escapeHtml(v.itemName || '')}" placeholder="예: 감속기어 세트 / [프로펠] 충전 예초기 DWC100L"></label>
-      <label class="field full"><span>불량 내용</span><input class="input" name="defect" value="${escapeHtml(v.defect || '')}" placeholder="예: 입고 검수 때 시동 불량 3대 / 배송 중 파손"></label>
+      <label class="field full"><span data-deflabel>${v.reason === '불량' ? '불량 내용' : '발주 내용·메모'}</span><input class="input" name="defect" value="${escapeHtml(v.defect || '')}" placeholder="예: 입고 검수 때 시동 불량 3대 / 배송 중 파손"></label>
       <label class="field"><span>공급사</span><input class="input" name="supplier" list="df-sup" value="${escapeHtml(v.supplier || '')}"><datalist id="df-sup">${suppliers().map((x) => `<option value="${escapeHtml(x)}">`).join('')}</datalist></label>
       <label class="field"><span>도착 예정일</span><input class="input" type="date" name="eta" value="${escapeHtml(v.eta || '')}"></label>
       <label class="field"><span>선적 정보 (컨테이너·B/L)</span><input class="input" name="shipInfo" value="${escapeHtml(v.shipInfo || '')}" placeholder="예: 12월 2차 컨테이너"></label>
@@ -37,7 +39,7 @@ function openForm(d = null, preset = {}, onDone = () => {}) {
     ${d ? `<p class="td-sub" style="margin:8px 0 0">상태 <strong>${escapeHtml(d.status)}</strong> · 등록 ${escapeHtml(String(d.createdAt || '').slice(0, 10))}${d.orderDate ? ` · 발주 ${escapeHtml(d.orderDate)}` : ''}${d.arrivedDate ? ` · 도착 ${escapeHtml(d.arrivedDate)}` : ''}${d.result ? ` · 결과 ${escapeHtml(d.result)}` : ''}</p>` : ''}`,
     actions: [
       { label: '닫기' },
-      ...(d && d.status === '도착' && d.productId ? [{ label: '입고 화면으로', onClick: () => { state.draft = { tab: 'in', type: 'IN_PO', items: [{ productId: d.productId, qty: d.qty }], from: `불량 발주 ${d.id}`, memo: `불량 발주 ${d.id} 도착분` }; location.hash = '#/transactions'; } }] : []),
+      ...(d && d.status === '도착' && d.productId ? [{ label: '입고 화면으로', onClick: () => { state.draft = { tab: 'in', type: 'IN_PO', items: [{ productId: d.productId, qty: d.qty }], from: `발주 ${d.id}`, memo: `발주 ${d.id} 도착분` }; location.hash = '#/transactions'; } }] : []),
       ...(d ? [] : [{ label: '저장하고 계속 입력', onClick: async ({ body }) => { await submit(body, false); body.querySelector('[name=itemName]').value = ''; body.querySelector('[name=itemCode]').value = ''; body.querySelector('[name=qty]').value = '1'; body.querySelector('[name=defect]').value = ''; toast('등록했습니다. 다음 줄을 입력하세요.', 'success'); return false; } }]),
       { label: d ? '저장' : '등록', variant: 'primary', submit: true, onClick: ({ body }) => submit(body, true) },
     ],
@@ -48,13 +50,14 @@ function openForm(d = null, preset = {}, onDone = () => {}) {
     const p = products.find((x) => x.groupId === code.value.trim().toUpperCase());
     if (p && !body.querySelector('[name=itemName]').value) body.querySelector('[name=itemName]').value = p.name;
   });
+  body.querySelector('[name=reason]').addEventListener('change', (e) => { const bad = e.target.value === '불량'; body.querySelector('[data-kindbox]').hidden = !bad; body.querySelector('[data-deflabel]').textContent = bad ? '불량 내용' : '발주 내용·메모'; });
   const src = body.querySelector('[name=sourceId]');
   src.addEventListener('change', () => fillFromRma(body, src.value.trim()));
   async function submit(b, close) {
     const val = (k) => b.querySelector(`[name=${k}]`).value.trim();
     const p = products.find((x) => x.groupId === val('itemCode').toUpperCase());
     const raw = {
-      kind: val('kind'), sourceId: val('sourceId'), sourceType: /^R\d/.test(val('sourceId')) ? '반품' : /^S\d/.test(val('sourceId')) ? '수리' : (val('sourceId') ? '기타' : ''),
+      reason: val('reason'), kind: val('kind'), sourceId: val('sourceId'), sourceType: /^R\d/.test(val('sourceId')) ? '반품' : /^S\d/.test(val('sourceId')) ? '수리' : (val('sourceId') ? '기타' : ''),
       itemCode: val('itemCode'), productId: p?.id || '', itemName: val('itemName'), qty: val('qty'), defect: val('defect'),
       supplier: val('supplier'), eta: val('eta'), shipInfo: val('shipInfo'), memo: val('memo'),
     };
@@ -71,6 +74,7 @@ function fillFromRma(body, id) {
   if (!r) return;
   const p = state.products.find((x) => x.id === r.productId);
   const set = (k, val) => { const i = body.querySelector(`[name=${k}]`); if (i && !i.value && val) i.value = val; };
+  body.querySelector('[name=reason]').value = '불량'; body.querySelector('[data-kindbox]').hidden = false; body.querySelector('[data-deflabel]').textContent = '불량 내용';
   if (r.type === '교환') body.querySelector('[name=kind]').value = '교환';
   else if (body.querySelector('[name=kind]').value === '초기불량') body.querySelector('[name=kind]').value = '반품수리';
   set('itemCode', p?.groupId); set('itemName', p?.name || r.productName); set('defect', [r.reason, r.symptom].filter(Boolean).join(' / '));
@@ -90,10 +94,10 @@ function printStatus(rows, desc) {
     #print-area .n{text-align:right;font-variant-numeric:tabular-nums}#print-area tr{break-inside:avoid}#print-area .late{color:#b00;font-weight:700}`;
   const area = document.createElement('div');
   area.id = 'print-area';
-  area.innerHTML = `<h1>불량 발주 진행 현황</h1><div class="sub">${escapeHtml(desc)} · ${fmtNumber(rows.length)}줄 · 작성일 ${dateString()}</div>
+  area.innerHTML = `<h1>발주 진행 현황</h1><div class="sub">${escapeHtml(desc)} · ${fmtNumber(rows.length)}줄 · 작성일 ${dateString()}</div>
     <div class="tot">${OPEN_STATUSES.map((s) => `<div>${s}<b>${fmtNumber(rows.filter((d) => d.status === s).length)}</b></div>`).join('')}<div>지연<b>${fmtNumber(late)}</b></div></div>
-    ${groups.map(([s, l]) => `<h2>${escapeHtml(s)} (${l.length})</h2><table><thead><tr><th>발주ID</th><th>구분</th><th>연결</th><th>모델코드</th><th>품목</th><th>수량</th><th>불량 내용</th><th>공급사</th><th>발주일</th><th>선적</th><th>도착예정</th><th>도착일</th><th>경과</th><th>결과·메모</th></tr></thead><tbody>
-      ${l.map((d) => `<tr><td>${escapeHtml(d.id)}</td><td>${escapeHtml(d.kind)}</td><td>${escapeHtml([d.sourceType, d.sourceId].filter(Boolean).join(' '))}</td><td>${escapeHtml(d.itemCode)}</td><td>${escapeHtml(d.itemName)}</td><td class="n">${fmtNumber(d.qty)}</td><td>${escapeHtml(d.defect)}</td><td>${escapeHtml(d.supplier)}</td><td>${escapeHtml(d.orderDate)}</td><td>${escapeHtml(d.shipInfo)}</td><td class="${isLate(d) ? 'late' : ''}">${escapeHtml(d.eta)}${isLate(d) ? ' 지연' : ''}</td><td>${escapeHtml(d.arrivedDate)}</td><td class="n">${OPEN_STATUSES.includes(d.status) && d.orderDate ? `${ageDays(d)}일` : ''}</td><td>${escapeHtml([d.result, d.memo].filter(Boolean).join(' / '))}</td></tr>`).join('')}
+    ${groups.map(([s, l]) => `<h2>${escapeHtml(s)} (${l.length})</h2><table><thead><tr><th>발주ID</th><th>사유</th><th>연결</th><th>모델코드</th><th>품목</th><th>수량</th><th>불량 내용</th><th>공급사</th><th>발주일</th><th>선적</th><th>도착예정</th><th>도착일</th><th>경과</th><th>결과·메모</th></tr></thead><tbody>
+      ${l.map((d) => `<tr><td>${escapeHtml(d.id)}</td><td>${escapeHtml([reasonOf(d), d.kind].filter(Boolean).join(' · '))}</td><td>${escapeHtml([d.sourceType, d.sourceId].filter(Boolean).join(' '))}</td><td>${escapeHtml(d.itemCode)}</td><td>${escapeHtml(d.itemName)}</td><td class="n">${fmtNumber(d.qty)}</td><td>${escapeHtml(d.defect)}</td><td>${escapeHtml(d.supplier)}</td><td>${escapeHtml(d.orderDate)}</td><td>${escapeHtml(d.shipInfo)}</td><td class="${isLate(d) ? 'late' : ''}">${escapeHtml(d.eta)}${isLate(d) ? ' 지연' : ''}</td><td>${escapeHtml(d.arrivedDate)}</td><td class="n">${OPEN_STATUSES.includes(d.status) && d.orderDate ? `${ageDays(d)}일` : ''}</td><td>${escapeHtml([d.result, d.memo].filter(Boolean).join(' / '))}</td></tr>`).join('')}
     </tbody></table>`).join('')}`;
   document.head.append(style); document.body.append(area);
   const cleanup = () => { area.remove(); style.remove(); window.removeEventListener('afterprint', cleanup); };
@@ -103,20 +107,20 @@ function printStatus(rows, desc) {
 
 let unsubscribe = null;
 export default {
-  title: '불량 발주',
+  title: '발주',
   async render(el, params) {
     let tab = '진행'; let page = 1; let st = ''; let kind = ''; let sup = ''; let q = '';
     const picked = new Set();
     el.innerHTML = `
-      <div class="page-head"><div><h2>불량 발주</h2><p>초기 불량 교체품, 반품·교환 수리에 필요한 제품·부품을 해외 공급사에 요청하고 도착·처리까지 관리합니다. 발주필요 → 발주함 → 선적 → 도착 → 종결. 수리 화면에서 "새로 발주"한 부품도 함께 보입니다.</p></div>
-        <span class="spacer"></span><button class="btn primary" data-new>＋ 불량 발주 등록</button><button class="btn" data-xls>엑셀</button><button class="btn" data-pdf title="인쇄 창에서 'PDF로 저장'을 고르세요">현황표 PDF</button></div>
+      <div class="page-head"><div><h2>발주</h2><p>해외 공급사에 요청한 제품·부품을 도착·처리까지 관리합니다. 발주 사유는 불량(초기불량·반품수리·교환) / 일반 / 기타로 나눕니다. 발주필요 → 발주함 → 선적 → 도착 → 종결. 수리 화면에서 "새로 발주"한 부품도 함께 보입니다.</p></div>
+        <span class="spacer"></span><button class="btn primary" data-new>＋ 발주 등록</button><button class="btn" data-xls>엑셀</button><button class="btn" data-pdf title="인쇄 창에서 'PDF로 저장'을 고르세요">현황표 PDF</button></div>
       <div class="kpis" data-kpis></div>
       <div class="card">
         <div class="tabs"><button data-tab="진행">진행 중</button><button data-tab="끝남">끝난 건</button><button data-tab="전체">전체</button>
           <span class="spacer"></span>
-          <select class="input" data-kind style="max-width:120px;margin:6px 4px"><option value="">모든 구분</option>${DEFECT_KINDS.map((k) => `<option>${k}</option>`).join('')}</select>
+          <select class="input" data-kind style="max-width:120px;margin:6px 4px"><option value="">모든 사유</option>${REASONS.map((k) => `<option>${k}</option>`).join('')}${DEFECT_KINDS.map((k) => `<option value="${k}">불량 · ${k}</option>`).join('')}</select>
           <select class="input" data-sup style="max-width:150px;margin:6px 4px"></select>
-          <input class="input" type="search" data-q placeholder="품목·모델·연결번호·불량내용" style="max-width:220px;margin:6px 12px 6px 4px"></div>
+          <input class="input" type="search" data-q placeholder="품목·모델·연결번호·내용" style="max-width:220px;margin:6px 12px 6px 4px"></div>
         <div data-bulk style="padding:6px 12px;display:flex;gap:6px;flex-wrap:wrap;align-items:center" hidden></div>
         <div data-table><div class="loading"><div class="spinner"></div></div></div>
       </div>`;
@@ -125,7 +129,7 @@ export default {
     const filtered = () => {
       const t = q.trim().toLowerCase();
       return allRows().filter((d) => (tab === '진행' ? OPEN_STATUSES.includes(d.status) : tab === '끝남' ? !OPEN_STATUSES.includes(d.status) : true)
-        && (!st || (st === '지연' ? isLate(d) : d.status === st)) && (!kind || d.kind === kind) && (!sup || d.supplier === sup)
+        && (!st || (st === '지연' ? isLate(d) : d.status === st)) && (!kind || reasonOf(d) === kind || d.kind === kind) && (!sup || d.supplier === sup)
         && (!t || [d.id, d.itemName, d.itemCode, d.sourceId, d.defect, d.supplier, d.memo].join(' ').toLowerCase().includes(t)))
         .sort((a, b) => (isLate(b) - isLate(a)) || OPEN_STATUSES.indexOf(a.status) - OPEN_STATUSES.indexOf(b.status) || String(b.id).localeCompare(String(a.id)));
     };
@@ -148,11 +152,11 @@ export default {
         <button class="btn sm" data-act="done">종결</button><button class="btn sm" data-act="cancel">취소</button><button class="btn sm" data-act="clear">선택 해제</button>`;
       renderTable(el.querySelector('[data-table]'), {
         rows, page, pageSize: 50, onPage: (n) => { page = n; draw(); }, rowClass: () => 'clickable',
-        empty: tab === '진행' ? '<strong>진행 중인 불량 발주가 없습니다</strong>"＋ 불량 발주 등록"으로 추가하세요.' : '<strong>해당하는 줄이 없습니다</strong>',
+        empty: tab === '진행' ? '<strong>진행 중인 발주가 없습니다</strong>"＋ 발주 등록"으로 추가하세요.' : '<strong>해당하는 줄이 없습니다</strong>',
         columns: [
           { label: '', html: (d) => (d.from === 'own' ? `<input type="checkbox" data-pick="${escapeHtml(d.id)}" ${picked.has(d.id) ? 'checked' : ''} aria-label="선택">` : '') },
           { label: '발주ID', html: (d) => `<span class="td-main">${escapeHtml(d.id)}</span><div class="td-sub">${d.from === 'repair' ? '수리 부품' : escapeHtml(String(d.createdAt || '').slice(0, 10))}</div><button hidden data-open="${escapeHtml(d.id)}"></button>` },
-          { label: '구분', html: (d) => `<span class="chip ${d.kind === '초기불량' ? 'warn' : 'acc'}">${escapeHtml(d.kind)}</span>${d.sourceId ? `<div class="td-sub">${escapeHtml([d.sourceType, d.sourceId].filter(Boolean).join(' '))}</div>` : ''}` },
+          { label: '사유', html: (d) => `<span class="chip ${reasonOf(d) === '불량' ? 'warn' : reasonOf(d) === '일반' ? 'acc' : 'mute'}">${escapeHtml(reasonOf(d))}</span>${d.kind ? `<div class="td-sub">${escapeHtml(d.kind)}</div>` : ''}${d.sourceId ? `<div class="td-sub">${escapeHtml([d.sourceType, d.sourceId].filter(Boolean).join(' '))}</div>` : ''}` },
           { label: '품목', html: (d) => `<span class="td-main">${escapeHtml(d.itemName.slice(0, 40))}</span><div class="td-sub">${escapeHtml([d.itemCode, d.defect.slice(0, 40)].filter(Boolean).join(' · '))}</div>` },
           { label: '수량', align: 'r', html: (d) => `<span class="num">${fmtNumber(d.qty)}</span>` },
           { label: '공급사', html: (d) => escapeHtml(d.supplier || '–') },
@@ -194,7 +198,7 @@ export default {
     el.addEventListener('click', (e) => {
       const t = e.target;
       if (t.closest('[data-new]')) { openForm(null, {}, refresh); return; }
-      if (t.closest('[data-xls]')) { downloadWorkbook(`불량발주_${dateString()}.xlsx`, defectWorkbook(filtered())).catch((err) => toast(err.message, 'error')); return; }
+      if (t.closest('[data-xls]')) { downloadWorkbook(`발주_${dateString()}.xlsx`, defectWorkbook(filtered())).catch((err) => toast(err.message, 'error')); return; }
       if (t.closest('[data-pdf]')) { const rows = filtered(); if (!rows.length) { toast('출력할 줄이 없습니다.', 'error'); return; } printStatus(rows, [tab === '진행' ? '진행 중' : tab === '끝남' ? '끝난 건' : '전체', st, kind, sup, q && `검색 "${q}"`].filter(Boolean).join(' · ')); toast('인쇄 창에서 대상을 "PDF로 저장"으로 고르세요.', 'info'); return; }
       const tb = t.closest('.tabs [data-tab]'); if (tb) { tab = tb.dataset.tab; st = ''; page = 1; draw(); return; }
       const k = t.closest('[data-st]'); if (k) { st = st === k.dataset.st ? '' : k.dataset.st; tab = '진행'; page = 1; draw(); return; }

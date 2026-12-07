@@ -7,7 +7,7 @@ import { openModal, toast, confirmDialog } from '../components/modal.js';
 import { renderTable } from '../components/table.js';
 import { createLineEditor } from '../components/lineEditor.js';
 import { warehouseOptions, codeOptions, qtyHtml, productLabel, warehouseLabel, periodRange, PERIOD_OPTIONS } from '../components/formParts.js';
-import { postInOut, cancelTxn, ledgerBetween, groupByTxn, findTxn, shippedOrderKeys, IN_TYPES, OUT_TYPES } from '../services/transactionService.js';
+import { postInOut, cancelTxn, ledgerBetween, groupByTxn, findTxn, shippedOrderKeys, IN_TYPES, OUT_TYPES, ROW_OUT_TYPES } from '../services/transactionService.js';
 import { readTableFile, findHeaderRow } from '../utils/fileReader.js';
 import { parseItemLine } from '../utils/lineParser.js';
 import { formatPhone } from '../utils/formatter.js';
@@ -20,7 +20,7 @@ import { codeName } from '../services/dbService.js';
 import { uuid } from '../utils/idGenerator.js';
 import { toCsv, downloadText } from '../utils/exporter.js';
 
-const TABS = [['out', '출고'], ['in', '입고'], ['orders', '일괄 출고'], ['bulkin', '일괄 입고'], ['detail', '주문 상세'], ['history', '거래 내역']];
+const TABS = [['detail', '주문 상세'], ['history', '거래 내역'], ['out', '출고'], ['in', '입고'], ['orders', '일괄 출고'], ['bulkin', '일괄 입고']];
 let current = 'out';
 
 // ---------- 거래 상세 · 취소 (다른 화면에서도 사용) ----------
@@ -443,15 +443,29 @@ function cafe24Rows(rows, file) {
   const ix = (k) => head.findIndex((h) => sq(h) === sq(CAFE24[k]));
   const cell = (r, k) => { const i = ix(k); return i >= 0 ? String(r[i] ?? '').trim() : ''; };
   const iMarket = head.findIndex((h) => sq(h).startsWith('주문경로주문번호'));
+  // 머리글이 빈 열(직접 적어 둔 메모: 출고 사유·택배 등, 예 Q열 "소매 경동 석적")
+  const blankCols = head.map((h, i) => (sq(h) ? -1 : i)).filter((i) => i >= 0);
+  const noteOf = (r) => blankCols.map((i) => String(r[i] ?? '').trim()).filter(Boolean).join(' ');
   return rows.slice(hi + 1).map((r) => ({
     raw: cell(r, 'name') || cell(r, 'mgmt'), codes: [cell(r, 'itemCode'), cell(r, 'code')],
     qty: Math.max(1, Math.floor(Number(cell(r, 'qty').replace(/,/g, '')) || 1)),
     orderNo: cell(r, 'itemOrder') || cell(r, 'order'),
     person: cell(r, 'person'), phone: cell(r, 'mobile') || cell(r, 'tel'), tel: cell(r, 'tel'), address: cell(r, 'address'),
     buyer: cell(r, 'buyer'), orderGroupNo: cell(r, 'order'), marketOrderNo: iMarket >= 0 ? String(r[iMarket] ?? '').trim() : '',
-    partner: cell(r, 'route'), memo: cell(r, 'memo'), brandText: cell(r, 'brand'), mgmtName: cell(r, 'mgmt'),
+    partner: cell(r, 'route'), memo: cell(r, 'memo'), brandText: cell(r, 'brand'), mgmtName: cell(r, 'mgmt'), note: noteOf(r),
     company: file.company, file: file.name,
   })).filter((o) => o.raw);
+}
+
+/** 주문 파일 메모 → 줄의 출고 유형·창고 (예: "소매 경동 석적" → 소매, 석적 창고) */
+function fromNote(note) {
+  const out = {};
+  const t = sq(note);
+  const ty = [['소매', 'OUT_RETAIL'], ['수리', 'OUT_REPAIR'], ['대여', 'OUT_RENTAL'], ['교환', 'OUT_EXCHANGE'], ['로켓', 'OUT_ROCKET'], ['기타', 'OUT_ETC'], ['온라인', 'OUT_ONLINE']].find(([w]) => t.includes(w));
+  if (ty) out.otype = ty[1];
+  const whs = state.warehouses.filter((w) => w.active !== 'N' && w.name && t.includes(sq(w.name).replace(/창고$/, '')));
+  if (whs.length === 1) { out.wh = whs[0].id; out.whManual = true; }
+  return out;
 }
 
 /** 일괄 출고(isIn=false) / 일괄 입고(isIn=true) */
@@ -539,10 +553,10 @@ function renderBulk(box, isIn) {
         <td class="raw-name m-raw" ${r.orderNo ? `title="주문번호 ${escapeHtml(r.orderNo)}"` : ''}>${escapeHtml(r.raw)}${r.codes && r.codes.some(Boolean) ? `<div class="td-sub">자체코드 ${escapeHtml(r.codes.filter(Boolean).join(' / '))}</div>` : ''}${r.dup ? `<div><span class="chip mute">${escapeHtml(r.dup)}</span></div>` : ''}</td>
         <td data-label="찾은 방법" class="m-how">${r.rental ? `<span class="chip ok">대여 ${escapeHtml(r.rental.code)}</span><div class="td-sub">${escapeHtml(r.rental.id)} · 출고 안 함</div>` : `<span class="match ${r.productId ? (METHOD_CLASS[r.method] || 'm-guess') : 'm-none'}">${escapeHtml(r.method)}</span>`}${!r.rental && !isIn && looksRental(r.raw) ? '<div><span class="chip warn">대여?</span></div>' : ''}${r.candidates ? `<div class="td-sub">후보: ${escapeHtml(r.candidates.join(', '))}</div>` : ''}${!r.productId && r.suggestModel ? `<div class="td-sub">새 모델 후보 ${escapeHtml(r.suggestModel)}</div>` : ''}</td>
         <td class="prod-cell m-prod" data-label="제품"><input class="input" list="bulk-products" data-f="product" value="${escapeHtml(p ? (p.groupId || p.id) : '')}" placeholder="모델코드 입력"><div class="td-sub">${escapeHtml(p ? p.name.slice(0, 40) : '')}</div><div class="row-btns">${!r.productId ? `<button type="button" class="btn xs" data-newp="${i}" title="새 제품으로 등록하거나 기존 제품에 연결">＋ 등록</button>` : ''}${r.productId ? `<button type="button" class="btn xs" data-fix="${i}" title="연결 바꾸기·제품 정보 고치기·등록 취소">✎ 수정</button>` : ''}${!isIn && !r.rental && (!r.productId || looksRental(r.raw)) ? `<button type="button" class="btn xs" data-rentrow="${i}" title="대여 주문이면 대여 장비를 골라 대여로 등록 (재고 출고 안 함)">대여</button>` : ''}</div></td>
-        <td data-label="창고" class="m-wh"><select class="input wh-sel" data-f="wh" aria-label="창고">${state.warehouses.filter((w) => w.active !== 'N').map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === r.wh ? 'selected' : ''}>${escapeHtml(w.name)}</option>`).join('')}</select></td>
+        <td data-label="창고" class="m-wh"><select class="input wh-sel" data-f="wh" aria-label="창고">${state.warehouses.filter((w) => w.active !== 'N').map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === r.wh ? 'selected' : ''}>${escapeHtml(w.name)}</option>`).join('')}</select>${isIn ? '' : `<select class="input wh-sel" data-f="otype" aria-label="출고 유형" title="이 줄의 출고 유형" style="margin-top:4px">${ROW_OUT_TYPES.map(([c, l]) => `<option value="${c}" ${c === (r.otype || get('type').value) ? 'selected' : ''}>${l}</option>`).join('')}</select>`}</td>
         <td data-label="재고" class="r num m-st ${lacking ? 'diff-neg' : ''}">${r.productId ? fmtNumber(st) : '–'}</td>
         <td data-label="수량" class="r m-qty"><input class="input qty" type="number" min="1" value="${r.qty}" data-f="qty"></td>
-        ${isIn ? '' : `<td data-label="받는 사람" class="td-sub m-who">${r.person ? `${escapeHtml(r.person)}<div>${escapeHtml(formatPhone(r.phone))}</div>` : ''}${r.partner ? `<div>${escapeHtml(r.partner)}</div>` : ''}</td>`}
+        ${isIn ? '' : `<td data-label="받는 사람" class="td-sub m-who">${r.person ? `${escapeHtml(r.person)}<div>${escapeHtml(formatPhone(r.phone))}</div>` : ''}${r.partner ? `<div>${escapeHtml(r.partner)}</div>` : ''}${r.note ? `<div class="chip warn" style="margin-top:3px;white-space:normal" title="주문 파일 메모 (머리글 없는 열)">${escapeHtml(r.note)}</div>` : ''}</td>`}
         <td data-label="사전 기억" class="m-learn"><input type="checkbox" data-f="learn" ${r.learn ? 'checked' : ''} ${r.canLearn ? '' : 'disabled'} title="${r.canLearn ? '다음부터 이 상품명을 자동으로 찾습니다' : '이미 사전에 있습니다'}"></td></tr>`;
   }
 
@@ -556,7 +570,7 @@ function renderBulk(box, isIn) {
     const pager = pages > 1 ? `<div class="pager" style="justify-content:center;gap:4px;padding:8px 0"><button class="btn sm" data-pg="${pageNo - 1}" ${pageNo === 1 ? 'disabled' : ''}>이전</button><span class="td-sub">${pageNo} / ${pages} 쪽 (${fmtNumber(idx.length)}줄)</span><button class="btn sm" data-pg="${pageNo + 1}" ${pageNo === pages ? 'disabled' : ''}>다음</button></div>` : '';
     result.innerHTML = `
       <div class="toolbar" data-summary>${summaryHtml()}</div>${pager}
-      <div class="table-wrap"><table class="data bulk-table ${isIn ? 'is-in' : ''} ${multiCo() ? 'multi' : ''}"><thead><tr><th class="c-inc"><input type="checkbox" data-allinc ${rows.filter((r, i) => idx.includes(i)).every((r) => r.include) ? 'checked' : ''} title="보이는 줄 전체 포함·빼기" aria-label="전체 포함"> 포함</th>${multiCo() ? '<th class="c-co">상호</th>' : ''}<th class="c-raw">입력한 내용</th><th class="c-how">찾은 방법</th><th class="c-prod">제품 (모델코드)</th><th class="c-wh">창고</th><th class="r c-st">재고</th><th class="r c-qty">수량</th>${isIn ? '' : '<th class="c-who">받는 사람 · 경로</th>'}<th class="c-learn"><input type="checkbox" data-alllearn title="보이는 줄 전체 사전 기억 켜기·끄기" aria-label="전체 사전 기억"> 사전</th></tr></thead><tbody>
+      <div class="table-wrap"><table class="data bulk-table ${isIn ? 'is-in' : ''} ${multiCo() ? 'multi' : ''}"><thead><tr><th class="c-inc"><input type="checkbox" data-allinc ${rows.filter((r, i) => idx.includes(i)).every((r) => r.include) ? 'checked' : ''} title="보이는 줄 전체 포함·빼기" aria-label="전체 포함"> 포함</th>${multiCo() ? '<th class="c-co">상호</th>' : ''}<th class="c-raw">입력한 내용</th><th class="c-how">찾은 방법</th><th class="c-prod">제품 (모델코드)</th><th class="c-wh">${isIn ? '창고' : '창고 · 출고유형'}</th><th class="r c-st">재고</th><th class="r c-qty">수량</th>${isIn ? '' : '<th class="c-who">받는 사람 · 경로</th>'}<th class="c-learn"><input type="checkbox" data-alllearn title="보이는 줄 전체 사전 기억 켜기·끄기" aria-label="전체 사전 기억"> 사전</th></tr></thead><tbody>
       ${shown.map((i) => rowHtml(rows[i], i)).join('') || '<tr><td colspan="10" class="td-sub">확인할 줄이 없습니다.</td></tr>'}
       </tbody></table></div>${pager}
       <div class="actions-bar"><span class="td-sub">${isIn ? '같은 거래로 한 번에 입고합니다.' : '상호별로 거래를 따로 기록하고, 줄마다 받는 사람·주소·연락처·주문경로를 주문 상세에 저장합니다 (반품·교환 검색용).'} "추정"으로 찾은 줄은 꼭 확인하세요.</span><span class="spacer"></span><button class="btn" data-learnonly title="재고·거래는 그대로 두고, 연결한 상품명만 제품사전에 저장">${isIn ? '입고' : '출고'} 없이 사전에만 저장</button><button class="btn primary" data-post ${inc ? '' : 'disabled'}>${inc}줄 ${isIn ? '입고' : '출고'} 처리</button></div>`;
@@ -599,6 +613,7 @@ function renderBulk(box, isIn) {
       if (k && k % 100 === 0) { result.innerHTML = `<div class="loading"><div class="spinner"></div>제품을 찾는 중 ${k} / ${list.length}</div>`; await new Promise((r) => setTimeout(r, 0)); }
       const o = list[k];
       const row = { ...o, qty: Math.max(1, o.qty || 1), orderNo: o.orderNo || '', person: o.person || '', phone: o.phone || '', address: o.address || '', include: true, dup: '', wh: get('wh').value, whManual: false, ...resolveRow(o) };
+      if (!isIn && row.note) Object.assign(row, fromNote(row.note));
       if (!isIn && row.orderNo && rented.has(String(row.orderNo))) { row.dup = `이미 대여 등록 ${rented.get(String(row.orderNo))}`; row.include = false; }
       else if (!isIn && row.orderNo && shipped.has(`${row.orderNo}|*`) && !(row.productId && shipped.has(`${row.orderNo}|${row.productId}`))) {
         // 같은 주문번호가 다른 제품으로 이미 출고됨 (그 사이 연결을 바꾼 경우 등): 카페24 품목별 주문번호는 줄마다 고유하므로 중복으로 봄
@@ -997,6 +1012,7 @@ function renderBulk(box, isIn) {
   });
   // 위쪽 창고는 기본값: 줄에서 따로 바꾸지 않은 줄만 따라감
   get('wh').addEventListener('change', () => { rows.forEach((r) => { if (!r.whManual) r.wh = get('wh').value; }); if (rows.length) draw(); });
+  get('type').addEventListener('change', () => { if (rows.length) draw(); }); // 줄마다 따로 고르지 않은 줄은 위 출고 유형을 따름
   get('company').addEventListener('change', () => rows.length && draw());
   result.addEventListener('change', (e) => {
     const tr = e.target.closest('tr[data-i]');
@@ -1012,6 +1028,7 @@ function renderBulk(box, isIn) {
     }
     if (f === 'qty') r.qty = Math.max(1, Math.floor(Number(e.target.value) || 1));
     if (f === 'wh') { r.wh = e.target.value; r.whManual = true; }
+    if (f === 'otype') { r.otype = e.target.value; return; }
     if (f === 'learn') { r.learn = e.target.checked; return; }
     if (f === 'include') r.include = e.target.checked;
     touched.add(r.productId); touched.delete('');
@@ -1062,14 +1079,15 @@ function renderBulk(box, isIn) {
       // 상호별로 거래를 나눠 기록 (입고는 상호 하나 또는 없음)
       // 상호·창고별로 거래를 나눠 기록 (입고는 상호 하나 또는 없음)
       const groups = new Map();
-      inc.forEach((r) => { const c = isIn ? get('company').value : companyOf(r); const k = `${c}|${r.wh}`; if (!groups.has(k)) groups.set(k, { co: c, wh: r.wh, list: [] }); groups.get(k).list.push(r); });
-      for (const [gk, { co, wh, list }] of groups) {
+      // 출고는 줄마다 고른 출고 유형별로도 나눔
+      inc.forEach((r) => { const c = isIn ? get('company').value : companyOf(r); const ty = isIn ? get('type').value : (r.otype || get('type').value); const k = `${c}|${r.wh}|${ty}`; if (!groups.has(k)) groups.set(k, { co: c, wh: r.wh, ty, list: [] }); groups.get(k).list.push(r); });
+      for (const [gk, { co, wh, ty, list }] of groups) {
         if (!requestIds.has(gk)) requestIds.set(gk, uuid());
         const params = {
-          type: get('type').value, warehouseId: wh, bizDate: get('bizDate').value, partner: get('partner').value.trim(),
+          type: ty, warehouseId: wh, bizDate: get('bizDate').value, partner: get('partner').value.trim(),
           companyCode: co, memo: `${isIn ? '일괄 입고' : '일괄 출고'} ${list.length}줄${list[0].file ? ` (${list[0].file})` : ''}`, requestId: requestIds.get(gk),
           items: list.map((r) => ({
-            productId: r.productId, qty: r.qty, refNo: r.orderNo, partner: r.partner || '', memo: r.memo || '',
+            productId: r.productId, qty: r.qty, refNo: r.orderNo, partner: r.partner || '', memo: [r.note, r.memo].filter(Boolean).join(' / '),
             order: isIn ? null : {
               channel: r.partner || get('partner').value.trim(), orderNo: r.orderNo, orderGroupNo: r.orderGroupNo || '', marketOrderNo: r.marketOrderNo || '',
               productName: r.raw, receiver: r.person, buyer: r.buyer || '', mobile: r.phone, phone: r.tel && r.tel !== r.phone ? r.tel : '', address: r.address, deliveryMemo: r.memo || '',

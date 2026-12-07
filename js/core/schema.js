@@ -140,6 +140,8 @@ export const COLUMNS = {
     c('itemCode', '모델코드'), c('itemName', '품목'), c('qty', '수량', 'int'), c('defect', '불량내용'), c('supplier', '공급사'),
     c('status', '상태'), c('orderDate', '발주일'), c('shipInfo', '선적정보'), c('eta', '도착예정일'), c('arrivedDate', '도착일'),
     c('doneDate', '종결일'), c('result', '처리결과'), c('memo', '메모'), ...AUDIT,
+    // 추가 (맨 뒤에만)
+    c('reason', '발주사유'),
   ],
   [SHEET.INSPECTIONS]: [
     c('id', '검수ID'), c('sourceType', '원천'), c('sourceId', '원천번호'), c('productId', '제품ID'), c('assetId', '대여장비코드'),
@@ -236,6 +238,7 @@ export const SEED = {
     ['TXN_TYPE', 'IN_ETC', '기타 입고', 5], ['TXN_TYPE', 'OUT_ONLINE', '온라인 판매 출고', 11],
     ['TXN_TYPE', 'OUT_ROCKET', '로켓그로스 출고', 12], ['TXN_TYPE', 'OUT_RETAIL', '소매 판매 출고', 13],
     ['TXN_TYPE', 'OUT_EXCHANGE', '교환 출고', 14], ['TXN_TYPE', 'OUT_ETC', '기타 출고', 15],
+    ['TXN_TYPE', 'OUT_REPAIR', '수리 출고', 16], ['TXN_TYPE', 'OUT_RENTAL', '대여 출고', 17],
     ['TXN_TYPE', 'TRF_OUT', '창고 이동 출발', 21], ['TXN_TYPE', 'TRF_IN', '창고 이동 도착', 22],
     ['TXN_TYPE', 'ADJ_PLUS', '재고조정 증가', 31], ['TXN_TYPE', 'ADJ_MINUS', '재고조정 감소', 32],
     ['TXN_TYPE', 'CNV_TO_ASSET', '자산 전환', 41], ['TXN_TYPE', 'CNV_FROM_ASSET', '자산에서 복귀', 42],
