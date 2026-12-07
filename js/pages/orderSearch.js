@@ -18,6 +18,7 @@ import { allowingNegative } from '../components/stockGuard.js';
 const f = { q: '', period: '30', company: '', channel: '' }; // 반품·교환은 대부분 한 달 안이라 기본 30일 (늘려서 찾을 수 있음)
 const model = (pid) => state.products.find((p) => p.id === pid)?.groupId || pid;
 const statusChip = (o) => {
+  if (o.status === '수리 출고' && !o.returnedQty) return '<span class="chip acc">수리 출고</span>';
   if (!o.returnedQty) return '<span class="chip ok">출고</span>';
   return `<span class="chip warn">${escapeHtml(o.status || '반품·교환')}</span>`;
 };
@@ -167,7 +168,7 @@ export function renderOrderSearch(box) {
         { label: '연락처', html: (o) => `<span class="num">${escapeHtml(formatPhone(o.mobile || o.phone))}</span>` },
         { label: '주소', cls: 'col-addr', html: (o) => `<span class="addr-cell" title="${escapeHtml(o.address)}">${escapeHtml(o.address)}</span>` },
         { label: '주문번호', html: (o) => `<span class="td-sub">${escapeHtml(o.orderNo || '–')}</span>${dupN(o) > 1 ? `<div><span class="chip danger" title="같은 주문번호가 ${dupN(o)}번 출고됨 (취소한 출고 제외). 하나를 열어 '이 주문 출고 취소'로 정리하세요.">중복 출고? ${dupN(o)}번</span></div>` : ''}` },
-        { label: '제품', html: (o) => `<span class="td-main">${escapeHtml(model(o.productId))}</span> <span class="td-sub">× ${fmtNumber(o.qty)}</span>` },
+        { label: '제품', html: (o) => `<span class="td-main">${escapeHtml(o.productId ? model(o.productId) : (o.productName || '').slice(0, 24))}</span> <span class="td-sub">× ${fmtNumber(o.qty)}</span>` },
         { label: '상태', html: (o) => statusChip(o) },
         { label: '', align: 'r', html: (o) => `<button class="btn sm" data-open="${escapeHtml(o.id)}">열기</button>` },
       ],

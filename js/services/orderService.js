@@ -34,6 +34,47 @@ async function readSince(cutoff) {
   return c.rows;
 }
 
+/** 주문 상세 줄 추가 + 마지막 행 기억 (잠금 안에서) */
+async function appendOrdersInLock(rows) {
+  const saved = await table.append(SHEET.ORDERS, rows);
+  const settings = await table.read(SHEET.SETTINGS);
+  const lr = settings.find((x) => x.key === LAST_ROW_KEY);
+  const lastRow = saved[saved.length - 1]._row;
+  if (lr && lastRow) {
+    await table.writeRow(SHEET.SETTINGS, lr._row, { ...lr, value: String(lastRow) });
+    state.settings = state.settings.map((x) => (x.key === LAST_ROW_KEY ? { ...x, value: String(lastRow) } : x));
+  }
+  const c = state.orderCache;
+  if (c) { if (saved[0]._row === c.start + c.rows.length) c.rows = [...c.rows, ...saved]; else state.orderCache = null; }
+  return saved;
+}
+
+/**
+ * 재고와 상관없는 출고(예: 고객 수리품을 고쳐 돌려보냄)를 주문 상세에만 기록. 제품·재고는 바꾸지 않음.
+ * items = [{ qty, refNo, partner, memo, order: {...} }]
+ */
+export async function recordOrdersOnly({ companyCode, bizDate, items, status = '수리 출고', requestId = '' }) {
+  const saved = await withLock('출고', async () => {
+    const dups = await findShippedOrderNos(items.map((it) => it.order?.orderNo || it.refNo), { exceptRequestId: requestId });
+    if (dups.length) throw duplicateOrderError(dups);
+    const first = await reserveSequence('마지막주문상세번호', items.length);
+    const now = nowString(); const who = state.user?.email || '';
+    return appendOrdersInLock(items.map((it, k) => {
+      const o = it.order || {};
+      return {
+        id: formatSeqId('O', first + k, 7), bizDate: bizDate || dateString(), companyCode, channel: o.channel || it.partner || '',
+        orderNo: o.orderNo || it.refNo || '', orderGroupNo: o.orderGroupNo || '', marketOrderNo: o.marketOrderNo || '',
+        productId: '', productName: o.productName || '', qty: it.qty,
+        receiver: cleanPersonName(o.receiver), buyer: cleanPersonName(o.buyer), mobile: o.mobile || '', phone: o.phone || '', address: o.address || '',
+        deliveryMemo: [o.deliveryMemo, it.memo].filter(Boolean).join(' / '), txnId: '', line: '', returnedQty: 0, status, createdAt: now, createdBy: who,
+      };
+    }));
+  });
+  notifyStateChange();
+  await writeLog('거래', '주문상세기록', saved.map((x) => x.id).join(',').slice(0, 200), `${status} ${saved.length}건 (${codeName('COMPANY', companyCode)}) — 재고 변동 없음`);
+  return saved;
+}
+
 /**
  * 출고 + 주문 상세를 같은 잠금 안에서 기록.
  * items = [{ productId, qty, refNo, partner, memo, order: { channel, orderNo, orderGroupNo, marketOrderNo, productName, receiver, buyer, mobile, phone, address, deliveryMemo } }]
@@ -61,16 +102,7 @@ export async function postOutWithOrders({ type, warehouseId, companyCode, bizDat
         deliveryMemo: o.deliveryMemo || '', txnId: line.txnId, line: line.line, returnedQty: 0, status: '출고', createdAt: now, createdBy: who,
       };
     });
-    const saved = await table.append(SHEET.ORDERS, rows);
-    const settings = await table.read(SHEET.SETTINGS);
-    const lr = settings.find((x) => x.key === LAST_ROW_KEY);
-    const lastRow = saved[saved.length - 1]._row;
-    if (lr && lastRow) {
-      await table.writeRow(SHEET.SETTINGS, lr._row, { ...lr, value: String(lastRow) });
-      state.settings = state.settings.map((x) => (x.key === LAST_ROW_KEY ? { ...x, value: String(lastRow) } : x));
-    }
-    const c = state.orderCache;
-    if (c) { if (saved[0]._row === c.start + c.rows.length) c.rows = [...c.rows, ...saved]; else state.orderCache = null; }
+    const saved = await appendOrdersInLock(rows);
     return { ...res, orders: saved };
   });
   notifyStateChange();
