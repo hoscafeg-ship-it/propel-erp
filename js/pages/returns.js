@@ -72,6 +72,7 @@ function rmaFormHtml(r = {}, { withCompany = true } = {}) {
     <label class="field full"><span>제품명 (모델코드를 넣으면 재고와 연결됩니다)</span><input class="input" name="productName" value="${escapeHtml(r.productName || '')}" placeholder="예: RH-65 또는 함마드릴 RH-65"><span class="hint" data-phint>${r.productId ? `연결: ${escapeHtml(model(r.productId))}` : ''}</span></label>
     <label class="field"><span>주문번호</span><input class="input" name="orderNo" value="${escapeHtml(r.orderNo || '')}"></label>
     <label class="field"><span>수량</span><input class="input" type="number" min="1" name="qty" value="${r.qty || 1}"></label>
+    <label class="field"><span>시리얼번호 (S/N)</span><input class="input" name="serialNo" value="${escapeHtml(r.serialNo || '')}" placeholder="제품 라벨의 S/N · 여러 개면 쉼표로" autocomplete="off"></label>
     <label class="field"><span>수령인</span><input class="input" name="receiver" value="${escapeHtml(r.receiver || '')}"></label>
     <label class="field"><span>연락처</span><input class="input" name="mobile" value="${escapeHtml(r.mobile || '')}" inputmode="tel"></label>
     <label class="field"><span>사유</span><select class="input" name="reasonCode">${codeOptions('RETURN_REASON', r.reasonCode || '', { allLabel: '사유 선택' })}</select></label>

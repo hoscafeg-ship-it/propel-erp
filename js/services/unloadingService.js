@@ -6,6 +6,8 @@
 import { state } from '../core/state.js';
 import { driveApi, ApiError } from './api.js';
 import { getSetting, setSetting } from './dbService.js';
+import { ledgerBetween, postInOut, cancelTxn } from './transactionService.js';
+import { dateString } from '../utils/formatter.js';
 import { resolve, addMappings } from './dictionaryService.js';
 import { quickCreateProducts } from './productService.js';
 import { inferProduct } from '../utils/productInference.js';
@@ -275,6 +277,39 @@ export function toReceivingDraft(schedule, warehouseId, picks) {
   const byProduct = new Map();
   picks.filter((x) => x.productId && x.qty > 0).forEach((x) => byProduct.set(x.productId, (byProduct.get(x.productId) || 0) + x.qty));
   const items = [...byProduct.entries()].map(([productId, qty]) => ({ productId, qty }));
-  state.draft = { tab: 'in', type: 'IN_PO', items, warehouseId, from: `하역일정 ${schedule.sheet}`, memo: `하역 ${schedule.date} ${schedule.sheet}`.slice(0, 200) };
+  state.draft = { tab: 'in', type: 'IN_PO', items, warehouseId, refNo: unloadRef(schedule), from: `하역일정 ${schedule.sheet}`, memo: `하역 ${schedule.date} ${schedule.sheet}`.slice(0, 200) };
   return { items };
+}
+
+/** 하역 일정 → 입고 거래 표시 (참조번호) */
+export const unloadRef = (sc) => `하역:${sc.sheet}`.slice(0, 60);
+
+/**
+ * 이 하역 일정으로 이미 입고한 거래 (취소되지 않은 것). 없으면 null
+ * 참조번호 "하역:시트명" 또는 예전 방식 메모 "하역 날짜 시트명"으로 찾음
+ */
+export async function findReceipt(sc) {
+  const from = new Date(); from.setDate(from.getDate() - 400);
+  const ref = unloadRef(sc);
+  const lines = (await ledgerBetween(dateString(from), '9999-12-31')).filter((l) => l.kind === 'IN' && l.cancelled !== 'Y' && !l.originTxnId
+    && (l.refNo === ref || (String(l.memo || '').startsWith('하역 ') && String(l.memo).endsWith(` ${sc.sheet}`))));
+  if (!lines.length) return null;
+  const byTxn = new Map();
+  lines.forEach((l) => { if (!byTxn.has(l.txnId)) byTxn.set(l.txnId, []); byTxn.get(l.txnId).push(l); });
+  const txns = [...byTxn.entries()].map(([txnId, ls]) => ({ txnId, lines: ls, bizDate: ls[0].bizDate, warehouseId: ls[0].warehouseId, type: ls[0].type, memo: ls[0].memo, total: ls.reduce((a, l) => a + Number(l.qty || 0), 0) }));
+  return { txns, total: txns.reduce((a, t) => a + t.total, 0) };
+}
+
+/**
+ * 입고 수정: 원래 입고 거래를 취소하고 고친 수량으로 다시 입고 (거래 내역에 취소·재입고가 남음)
+ * items = [{ productId, qty }] (0이면 뺌), allowNegative: 취소로 재고가 마이너스가 될 때
+ */
+export async function reviseReceipt(sc, txn, items, { warehouseId, allowNegative = false, requestId } = {}) {
+  const keep = items.filter((x) => x.productId && x.qty > 0);
+  await cancelTxn(txn.txnId, `하역 입고 수정 (${sc.sheet})`, { allowNegative });
+  if (!keep.length) return null;
+  return postInOut({
+    type: txn.type || 'IN_PO', warehouseId: warehouseId || txn.warehouseId, bizDate: txn.bizDate, refNo: unloadRef(sc),
+    memo: `${txn.memo || `하역 ${sc.date} ${sc.sheet}`} (수정)`.slice(0, 200), items: keep, requestId, allowNegative: true,
+  });
 }

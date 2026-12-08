@@ -340,6 +340,7 @@ function renderEntry(box, isIn) {
     state.draft = null;
     get('type').value = draft.type;
     get('memo').value = draft.memo || '';
+    if (draft.refNo && get('refNo')) get('refNo').value = draft.refNo;
     if (draft.warehouseId && [...get('wh').options].some((o) => o.value === draft.warehouseId)) { get('wh').value = draft.warehouseId; }
     draft.items.forEach((i) => editor.add(i.productId, i.qty));
     const n = document.createElement('div');
@@ -581,7 +582,11 @@ function renderBulk(box, isIn) {
     buildCache();
     result.querySelectorAll('tbody tr[data-i]').forEach((tr) => {
       const i = Number(tr.dataset.i); const r = rows[i];
-      if (productIds.has(r.productId) || productIds.has(`#${i}`)) tr.outerHTML = rowHtml(r, i);
+      if (!(productIds.has(r.productId) || productIds.has(`#${i}`))) return;
+      // 입력 중인 칸이 이 줄 안에 있으면 먼저 빠져나옴 (지우는 순간 blur→다시 그리기가 겹쳐 오류 나지 않게)
+      if (tr.contains(document.activeElement)) document.activeElement.blur();
+      if (!tr.isConnected || !tr.parentNode) return; // 그 사이 이미 다시 그려진 줄
+      tr.outerHTML = rowHtml(r, i);
     });
     const sum = result.querySelector('[data-summary]'); if (sum) sum.innerHTML = summaryHtml();
     const inc = rows.filter((r) => r.include).length;
@@ -1028,7 +1033,7 @@ function renderBulk(box, isIn) {
     }
     if (f === 'qty') r.qty = Math.max(1, Math.floor(Number(e.target.value) || 1));
     if (f === 'wh') { r.wh = e.target.value; r.whManual = true; }
-    if (f === 'otype') { r.otype = e.target.value; draw(); return; }
+    if (f === 'otype') { r.otype = e.target.value; refresh(new Set([`#${rows.indexOf(r)}`])); return; }
     if (f === 'learn') { r.learn = e.target.checked; return; }
     if (f === 'include') r.include = e.target.checked;
     touched.add(r.productId); touched.delete('');

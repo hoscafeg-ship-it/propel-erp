@@ -6,7 +6,7 @@ import { codeName } from '../services/dbService.js';
 
 const BARCODE_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.5/JsBarcode.all.min.js';
 let loading = null;
-function loadBarcode() {
+export function loadBarcode() {
   if (window.JsBarcode) return Promise.resolve(window.JsBarcode);
   if (!loading) {
     loading = new Promise((resolve) => {
@@ -32,6 +32,7 @@ function labelHtml(r) {
       ${row('접수일', escapeHtml(r.acceptDate))}
       ${row('제품', `<strong>${escapeHtml(p?.groupId || '')}</strong> ${escapeHtml(r.productName || p?.name || '')}`)}
       ${row('수량', fmtNumber(r.qty))}
+      <tr><th>시리얼(S/N)</th><td>${r.serialNo ? `<strong>${escapeHtml(r.serialNo)}</strong>` : '<span style="display:inline-block;width:60%;border-bottom:1px solid #000">&nbsp;</span>'}</td></tr>
       ${row('주문번호', escapeHtml(r.orderNo || ''))}
       ${row('고객', `${escapeHtml(r.receiver || '')} · ${escapeHtml(formatPhone(r.mobile || ''))}`)}
       ${row('주소', escapeHtml(r.address || ''))}

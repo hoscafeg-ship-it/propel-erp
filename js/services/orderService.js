@@ -1,10 +1,10 @@
 // 주문 상세: 출고된 주문 한 줄마다 누가·어느 사이트·어디로 보냈는지 저장하고 검색합니다.
 // 거래기록처럼 계속 쌓이므로 시트 끝에서부터 필요한 기간만큼만 읽습니다.
-import { SHEET } from '../core/schema.js';
+import { SHEET, columnsOf, rowToObject } from '../core/schema.js';
 import { state, notifyStateChange } from '../core/state.js';
-import { table, withLock, ApiError } from './api.js';
+import { table, withLock, ApiError, sheetsApi, colLetter } from './api.js';
 import { reserveSequence, writeLog, codeName } from './dbService.js';
-import { buildInOutLines, commitInLock, findShippedOrderNos, duplicateOrderError } from './transactionService.js';
+import { buildInOutLines, commitInLock, findShippedOrderNos, duplicateOrderError, archivedYears } from './transactionService.js';
 import { nowString, dateString, phoneKey, cleanPersonName } from '../utils/formatter.js';
 import { formatSeqId } from '../utils/idGenerator.js';
 
@@ -111,8 +111,28 @@ export async function postOutWithOrders({ type, warehouseId, companyCode, bizDat
 }
 
 /** 주문 상세 검색. q: 이름·연락처(뒷자리)·주소·주문번호·모델코드·상품명 */
+/** 연도별 보관 파일로 옮긴 그해 주문 상세 (읽기 전용, _archived = 연도) */
+export async function readArchivedOrders(year) {
+  const a = archivedYears().get(year);
+  if (!a) return [];
+  state.orderArchiveCache ||= new Map();
+  if (state.orderArchiveCache.has(year)) return state.orderArchiveCache.get(year);
+  const name = `주문상세_${year}`;
+  const [values] = await sheetsApi.batchGetFrom(a.id, [`${table.quote(name)}!A2:${colLetter(columnsOf(SHEET.ORDERS).length)}`]);
+  const rows = values.map((r, i) => rowToObject(SHEET.ORDERS, r, i + 2)).filter((o) => o.id && String(o.bizDate).startsWith(String(year))).map((o) => ({ ...o, _archived: year }));
+  state.orderArchiveCache.set(year, rows);
+  return rows;
+}
+
 export async function searchOrders({ from, to = dateString(), q = '', company = '', channel = '' }) {
-  const rows = await readSince(from);
+  const main = await readSince(from);
+  // 보관 파일로 옮긴 연도가 기간에 걸치면 그 연도 주문 상세도 함께 읽음
+  const old = [];
+  for (const y of [...archivedYears().keys()].sort()) {
+    if (`${y}-12-31` < from || `${y}-01-01` > to) continue;
+    old.push(...(await readArchivedOrders(y)));
+  }
+  const rows = old.length ? [...old, ...main] : main;
   const text = String(q).trim().toLowerCase();
   const digits = phoneKey(text);
   const useDigits = digits.length >= 4 && digits.length === text.replace(/[\s-]/g, '').length;

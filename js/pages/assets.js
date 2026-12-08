@@ -9,6 +9,7 @@ import { loadAssets, registerAssets, changeStatus, moveAsset, closeAsset, return
 import { codeName } from '../services/dbService.js';
 import { resolve } from '../services/dictionaryService.js';
 import { toCsv, downloadText } from '../utils/exporter.js';
+import { printAssetLabels } from '../components/assetLabel.js';
 
 const f = { q: '', status: '', state: '보유', wh: '' };
 let page = 1;
@@ -46,6 +47,16 @@ function openRegister() {
   });
 }
 
+/** 라벨 용지 고르고 인쇄 */
+function chooseSizeAndPrint(list) {
+  openModal({
+    title: `자산 라벨 인쇄 (${list.length}장)`,
+    body: `<p class="td-sub" style="margin-top:0">라벨에는 자산번호 바코드(스캐너용)와 QR 코드가 들어갑니다. <strong>휴대폰 카메라로 QR을 찍으면</strong> 이 프로그램이 열리고 그 자산의 상태·창고·이력이 보입니다.</p>
+      <label class="field"><span>용지</span><select class="input" name="size"><option value="label">라벨지 100×60mm (1장에 1개)</option><option value="a4">A4 (1장에 8개, 잘라서 붙이기)</option></select></label>`,
+    actions: [{ label: '취소' }, { label: '인쇄', variant: 'primary', submit: true, onClick: async ({ body }) => { await printAssetLabels(list, body.querySelector('[name=size]').value); return true; } }],
+  });
+}
+
 async function openDetail(asset) {
   const m = openModal({
     title: `자산 ${asset.id}`, wide: true,
@@ -67,7 +78,7 @@ async function openDetail(asset) {
         <label class="field full"><span>사유</span><input class="input" name="reason" maxlength="200"></label>
       </div>` : ''}
       <h3 class="section-title">상태 변경 이력</h3><div data-history><div class="loading"><div class="spinner"></div></div></div>`,
-    actions: asset.state === '보유' ? [{ label: '닫기' }, {
+    actions: asset.state === '보유' ? [{ label: '닫기' }, { label: '라벨 인쇄', onClick: () => { chooseSizeAndPrint([asset]); return false; } }, {
       label: '적용', variant: 'primary', submit: true,
       async onClick({ body }) {
         const v = (n) => body.querySelector(`[name=${n}]`).value;
@@ -80,7 +91,7 @@ async function openDetail(asset) {
         toast('자산을 변경했습니다.', 'success');
         return true;
       },
-    }] : [{ label: '닫기' }],
+    }] : [{ label: '닫기' }, { label: '라벨 인쇄', onClick: () => { chooseSizeAndPrint([asset]); return false; } }],
   });
   const actionSel = m.body.querySelector('[name=action]');
   actionSel?.addEventListener('change', () => m.body.querySelectorAll('[data-show]').forEach((x) => { x.hidden = x.dataset.show !== actionSel.value; }));
@@ -91,10 +102,10 @@ async function openDetail(asset) {
 
 export default {
   title: '자산관리',
-  async render(el) {
+  async render(el, params) {
     el.innerHTML = `
       <div class="page-head"><div><h2>자산관리</h2><p>리퍼, 중고, 전시, 샘플처럼 한 개씩 상태를 따로 관리하는 물건입니다. 판매용 일반재고 합계에는 들어가지 않습니다.</p></div><span class="spacer"></span>
-        <button class="btn" data-csv>엑셀 다운로드</button><button class="btn primary" data-new>자산 등록</button></div>
+        <button class="btn" data-csv>엑셀 다운로드</button><button class="btn" data-labels title="지금 목록에 보이는 자산 라벨을 한 번에 인쇄">라벨 인쇄</button><button class="btn primary" data-new>자산 등록</button></div>
       <div class="kpis" data-kpis></div>
       <div class="card">
         <div class="toolbar">
@@ -139,6 +150,7 @@ export default {
     el.querySelector('.toolbar').addEventListener('input', (e) => { if (e.target.name in f) { f[e.target.name] = e.target.value; page = 1; draw(); } });
     el.addEventListener('click', (e) => {
       if (e.target.closest('[data-new]')) openRegister();
+      if (e.target.closest('[data-labels]')) { const l = list(); if (!l.length) toast('인쇄할 자산이 없습니다.', 'error'); else chooseSizeAndPrint(l); }
       const o = e.target.closest('[data-open]');
       if (o) openDetail(state.assets.find((a) => a.id === o.dataset.open));
       if (e.target.closest('[data-csv]')) downloadText('자산목록.csv', toCsv([
@@ -150,6 +162,9 @@ export default {
       ], list()));
     });
     unsubscribe = onStateChange(draw);
+    // QR·링크로 들어온 경우: 그 자산 상세를 바로 엶
+    const openId = params?.get?.('open');
+    if (openId) { const a = state.assets.find((x) => x.id === openId); if (a) openDetail(a); else toast(`자산 ${openId}을(를) 찾지 못했습니다.`, 'error'); }
   },
   destroy() { unsubscribe?.(); unsubscribe = null; },
 };

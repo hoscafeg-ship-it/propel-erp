@@ -30,6 +30,7 @@ export async function printFreightReport(list, opts = {}) {
   const one = list.length === 1 ? list[0] : null;
   const claimInfo = one ? `<table class="kv"><tr><th>접수번호</th><td>${escapeHtml(one.id)}</td><th>구분</th><td>${escapeHtml(one.type)}</td><th>접수일</th><td>${escapeHtml(one.acceptDate || '')}</td></tr>
     <tr><th>상호</th><td>${escapeHtml(codeName('COMPANY', one.companyCode))}</td><th>주문번호</th><td>${escapeHtml(one.orderNo || '')}</td><th>수령인</th><td>${escapeHtml(one.receiver || '')}</td></tr>
+    <tr><th>시리얼(S/N)</th><td colspan="5">${escapeHtml(one.serialNo || '')}</td></tr>
     <tr><th>제품</th><td colspan="3" class="wrap">${escapeHtml(one.productName || '')}</td><th>사유</th><td class="wrap">${escapeHtml([codeName('RETURN_REASON', one.reasonCode), one.reason].filter(Boolean).join(' · '))}</td></tr>
     <tr><th>청구처</th><td>${escapeHtml(one.claimTo || '')}</td><th>청구 금액</th><td>${one.claimAmount || one.claimTo ? `${fmtNumber(one.claimAmount || freightSummary(one).total)}원` : '– (청구처 미입력)'}</td><th>청구 상태</th><td>${escapeHtml(claimStatus(one))}${one.claimDate ? ` (${escapeHtml(one.claimDate)})` : ''}</td></tr></table>` : '';
   let pics = '';

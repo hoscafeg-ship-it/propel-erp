@@ -1,4 +1,4 @@
-// 휴대폰 전용 화면: 조회 · 입고 · 출고 · 대여 (아래 탭). 카메라 스캔, 큰 버튼, 카드 위주.
+// 휴대폰 전용 화면: 조회 · 입고 · 출고 · 이동 · 대여 (아래 탭). 카메라 스캔, 큰 버튼, 카드 위주.
 // 데이터와 규칙(마이너스 재고 확인, 주문번호 중복 차단 등)은 PC 화면과 같은 서비스를 그대로 씁니다.
 import { state, onStateChange } from '../core/state.js';
 import { escapeHtml, fmtNumber, dateString, formatPhone } from '../utils/formatter.js';
@@ -7,10 +7,11 @@ import { openScanner } from '../components/scanner.js';
 import { allowingNegative } from '../components/stockGuard.js';
 import { openRentalAssign } from '../components/rentalAssign.js';
 import { stockByProduct } from '../services/inventoryService.js';
-import { postInOut, ledgerBetween } from '../services/transactionService.js';
+import { postInOut, postTransfer, ledgerBetween } from '../services/transactionService.js';
 import { rentalFleet, returnRental } from '../services/rentalService.js';
 import { resolve } from '../services/dictionaryService.js';
 import { codeName, loadAll } from '../services/dbService.js';
+import { loadAssets, assetHistory } from '../services/assetService.js';
 import { uuid } from '../utils/idGenerator.js';
 
 const compact = (t) => String(t || '').toUpperCase().replace(/[\s_-]/g, '');
@@ -33,6 +34,12 @@ function findByCode(code) {
   return state.products.find((p) => p.barcode && String(p.barcode).trim() === c)
     || state.products.find((p) => p.groupId && compact(p.groupId) === k)
     || resolve(c).product || null;
+}
+/** 자산번호 (A000001) — 바코드 글자 또는 QR 주소(…#/assets?open=A000001)에서 꺼냄 */
+function assetIdOf(text) {
+  const t = String(text || '').trim();
+  const m = t.match(/[?&]open=([A-Za-z]\d{3,})/) || t.match(/^([Aa]\d{6})$/);
+  return m ? m[1].toUpperCase() : '';
 }
 /** 글자로 제품 찾기 (모델코드 앞부분 > 포함 > 이름) */
 function searchProducts(text, limit = 30) {
@@ -63,12 +70,14 @@ export function renderMobile(root, { onPc, onSignOut }) {
         <button data-tab="lookup"><span>🔍</span>조회</button>
         <button data-tab="in"><span>📥</span>입고</button>
         <button data-tab="out"><span>📤</span>출고</button>
+        <button data-tab="move"><span>🔁</span>이동</button>
         <button data-tab="rental"><span>🔧</span>대여</button>
       </nav>
     </div>`;
   const main = root.querySelector('[data-main]');
   const loadCarts = () => { try { const c = JSON.parse(localStorage.getItem(`${LAST}carts`) || 'null'); if (c?.in && c?.out) return c; } catch { /* 무시 */ } return null; };
   const carts = loadCarts() || { in: { items: [], req: uuid() }, out: { items: [], req: uuid() } };
+  if (!carts.move) carts.move = { items: [], req: uuid() };
   const saveCarts = () => { try { localStorage.setItem(`${LAST}carts`, JSON.stringify(carts)); } catch { /* 무시 */ } };
   let lookupText = '';
 
@@ -76,7 +85,7 @@ export function renderMobile(root, { onPc, onSignOut }) {
     root.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     remember('tab', tab);
     if (tab === 'lookup') drawLookup();
-    else if (tab === 'in' || tab === 'out') drawMove(tab);
+    else if (tab === 'in' || tab === 'out' || tab === 'move') drawMove(tab);
     else drawRental();
     main.scrollTop = 0;
   };
@@ -127,25 +136,57 @@ export function renderMobile(root, { onPc, onSignOut }) {
       m.body.querySelector('[data-hist]').innerHTML = lines.length ? lines.map((l) => `<div class="m-row m-hist"><span>${escapeHtml(l.bizDate.slice(5))} · ${escapeHtml(codeName('TXN_TYPE', l.type))}<br><small>${escapeHtml(whName(l.warehouseId))}${l.refNo ? ` · ${escapeHtml(l.refNo)}` : ''}</small></span><b class="${l.qty < 0 ? 'neg' : 'pos'}">${l.qty > 0 ? '+' : ''}${fmtNumber(l.qty)}</b></div>`).join('') : '최근 30일 입출고가 없습니다.';
     } catch (err) { m.body.querySelector('[data-hist]').textContent = err.message; }
   }
+  // ---------- 자산 현황 (자산 라벨의 QR·바코드) ----------
+  async function openAsset(id) {
+    let a = null;
+    try { a = (await loadAssets()).find((x) => x.id === id); } catch (err) { toast(err.message, 'error'); return; }
+    if (!a) { toast(`자산 ${id}을(를) 찾지 못했습니다.`, 'error'); return; }
+    const p = state.products.find((x) => x.id === a.productId);
+    const m = openModal({
+      title: `자산 ${a.id}`,
+      body: `<div class="m-row"><b class="m-model">${escapeHtml(p?.groupId || '')}</b>${a.state === '종료' ? `<span class="chip mute">종료 · ${escapeHtml(a.closeReason || '')}</span>` : '<span class="chip ok">보유 중</span>'}</div>
+        <div class="m-name" style="margin:4px 0 10px">${escapeHtml(p?.name || '')}</div>
+        <div class="m-whlist">
+          <div class="m-row"><span>상태</span><b>${escapeHtml(codeName('ASSET_STATUS', a.status))}</b></div>
+          <div class="m-row"><span>창고</span><b>${escapeHtml(whName(a.warehouseId))}</b></div>
+          ${a.identifier ? `<div class="m-row"><span>식별정보</span><b>${escapeHtml(a.identifier)}</b></div>` : ''}
+          <div class="m-row"><span>들어온 경로</span><b>${escapeHtml(a.source || '')}</b></div>
+          <div class="m-row"><span>등록</span><b>${escapeHtml(String(a.createdAt || '').slice(0, 10))}</b></div>
+          <div class="m-row"><span>최근 변경</span><b>${escapeHtml(String(a.updatedAt || '').slice(0, 16))}</b></div>
+        </div>
+        <h3 class="section-title">이력</h3><div data-hist class="td-sub">불러오는 중…</div>`,
+      actions: [{ label: '닫기' }],
+    });
+    try {
+      const h = await assetHistory(a.id);
+      m.body.querySelector('[data-hist]').innerHTML = h.length ? h.slice(0, 15).map((x) => `<div class="m-row m-hist"><span>${escapeHtml(String(x.at || '').slice(0, 10))} · ${escapeHtml(x.event)}${x.reason ? `<br><small>${escapeHtml(x.reason)}</small>` : ''}</span><small>${x.toWarehouseId ? escapeHtml(whName(x.toWarehouseId)) : ''}</small></div>`).join('') : '이력이 없습니다.';
+    } catch (err) { m.body.querySelector('[data-hist]').textContent = err.message; }
+  }
+  const openAssetFromHash = () => { const id = assetIdOf(location.hash); if (id) { openAsset(id); history.replaceState(null, '', location.pathname + location.search); } };
+
   function drawLookup() {
     main.innerHTML = `<div class="m-pad">
-      <div class="m-search"><input class="input" type="search" data-q placeholder="모델코드·제품명·바코드" value="${escapeHtml(lookupText)}"><button type="button" class="btn primary" data-scan>📷 스캔</button></div>
+      <div class="m-search"><input class="input" type="search" data-q placeholder="모델코드·제품명·바코드·자산번호" value="${escapeHtml(lookupText)}"><button type="button" class="btn primary" data-scan>📷 스캔</button></div>
       <div data-res></div></div>`;
     const res = main.querySelector('[data-res]');
     const draw = () => {
       const map = stockByProduct();
       const list = searchProducts(lookupText);
-      res.innerHTML = lookupText.trim()
+      const aid = assetIdOf(lookupText);
+      res.innerHTML = aid ? `<button type="button" class="m-card" data-asset="${escapeHtml(aid)}"><div class="m-row"><b class="m-model">자산 ${escapeHtml(aid)}</b><span class="chip info">현황 보기</span></div></button>`
+        : lookupText.trim()
         ? (list.length ? list.map((p) => productCard(p, map)).join('') : '<div class="m-empty">맞는 제품이 없습니다.</div>')
         : `<div class="m-empty">제품을 검색하거나 <b>📷 스캔</b>으로 바코드를 찍으세요.<br><small>창고 ${whs().length}곳 · 제품 ${fmtNumber(state.products.length)}개</small></div>`;
     };
     draw();
     let t = null;
     main.querySelector('[data-q]').addEventListener('input', (e) => { lookupText = e.target.value; clearTimeout(t); t = setTimeout(draw, 150); });
-    res.addEventListener('click', (e) => { const c = e.target.closest('[data-pid]'); if (c) openProduct(state.products.find((p) => p.id === c.dataset.pid)); });
+    res.addEventListener('click', (e) => { const as = e.target.closest('[data-asset]'); if (as) { openAsset(as.dataset.asset); return; } const c = e.target.closest('[data-pid]'); if (c) openProduct(state.products.find((p) => p.id === c.dataset.pid)); });
     main.querySelector('[data-scan]').addEventListener('click', () => openScanner({
       title: '재고 조회 스캔',
       onCode: (code) => {
+        const aid = assetIdOf(code);
+        if (aid) { setTimeout(() => openAsset(aid), 50); return `자산 ${aid}`; }
         const p = findByCode(code);
         if (!p) { toast(`찾지 못했습니다: ${code}`, 'error'); return { ok: false, text: `못 찾음: ${code}` }; }
         lookupText = p.groupId || code; main.querySelector('[data-q]').value = lookupText; draw(); setTimeout(() => openProduct(p), 50);
@@ -158,15 +199,19 @@ export function renderMobile(root, { onPc, onSignOut }) {
   const TYPES = { in: ['IN_GENERAL', 'IN_PO', 'IN_ETC'], out: ['OUT_ONLINE', 'OUT_RETAIL', 'OUT_ROCKET', 'OUT_ETC'] };
   function drawMove(kind) {
     const cart = carts[kind];
-    const isOut = kind === 'out';
-    const label = isOut ? '출고' : '입고';
+    const isMove = kind === 'move';
+    const isOut = kind === 'out' || isMove; // 이동은 보내는 창고에서 빠짐
+    const label = isMove ? '이동' : isOut ? '출고' : '입고';
     const wh = recall(`${kind}.wh`, baseWh());
+    const to = recall('move.to', whs().find((w) => w.id !== wh)?.id || '');
     main.innerHTML = `<div class="m-pad">
       <div class="m-form">
-        <label><span>창고</span><select class="input" data-f="wh">${whs().map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === wh ? 'selected' : ''}>${escapeHtml(w.name)}</option>`).join('')}</select></label>
+        <label><span>${isMove ? '보내는 창고' : '창고'}</span><select class="input" data-f="wh">${whs().map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === wh ? 'selected' : ''}>${escapeHtml(w.name)}</option>`).join('')}</select></label>
+        ${isMove ? `<label><span>받는 창고</span><select class="input" data-f="to">${whs().map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === to ? 'selected' : ''}>${escapeHtml(w.name)}</option>`).join('')}</select></label>
+        <label><span>메모 (선택)</span><input class="input" data-f="ref" value="${escapeHtml(cart.ref || '')}" placeholder="예: 매장 진열분"></label>` : `
         <label><span>종류</span><select class="input" data-f="type">${TYPES[kind].map((t) => `<option value="${t}" ${t === recall(`${kind}.type`) ? 'selected' : ''}>${escapeHtml(codeName('TXN_TYPE', t))}</option>`).join('')}</select></label>
         ${isOut ? `<label><span>상호 *</span><select class="input" data-f="company"><option value="">상호 선택</option>${(state.codes.COMPANY || []).filter((c) => c.active !== 'N').map((c) => `<option value="${escapeHtml(c.code)}" ${c.code === recall('out.company') ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}</select></label>` : ''}
-        <label><span>${isOut ? '주문번호' : '참조번호'} (선택)</span><input class="input" data-f="ref" value="${escapeHtml(cart.ref || '')}" placeholder="${isOut ? '주문번호' : '발주번호 등'}"></label>
+        <label><span>${isOut ? '주문번호' : '참조번호'} (선택)</span><input class="input" data-f="ref" value="${escapeHtml(cart.ref || '')}" placeholder="${isOut ? '주문번호' : '발주번호 등'}"></label>`}
       </div>
       <div class="m-pick-row"><button type="button" class="btn big" data-pick>📋 목록에서 고르기</button><button type="button" class="btn primary big" data-scan>📷 연속 스캔</button></div>
       <div class="m-search"><input class="input" type="search" data-q placeholder="또는 모델코드·제품명 검색해서 담기"></div>
@@ -175,7 +220,7 @@ export function renderMobile(root, { onPc, onSignOut }) {
     </div>
     <div class="m-action"><button type="button" class="btn primary big" data-submit></button></div>`;
     const get = (k) => main.querySelector(`[data-f="${k}"]`);
-    ['wh', 'type', 'company'].forEach((k) => get(k)?.addEventListener('change', (e) => { remember(`${kind}.${k}`, e.target.value); drawCart(); }));
+    ['wh', 'to', 'type', 'company'].forEach((k) => get(k)?.addEventListener('change', (e) => { remember(`${kind}.${k}`, e.target.value); drawCart(); }));
     get('ref').addEventListener('input', (e) => { cart.ref = e.target.value; });
     const add = (p, n = 1) => {
       const it = cart.items.find((x) => x.productId === p.id);
@@ -187,6 +232,7 @@ export function renderMobile(root, { onPc, onSignOut }) {
     function drawCart() {
       const map = stockByProduct(); const w = get('wh').value;
       const total = cart.items.reduce((a, x) => a + x.qty, 0);
+      const toW = isMove ? get('to').value : '';
       main.querySelector('[data-cart]').innerHTML = cart.items.length ? cart.items.map((x, i) => {
         const p = state.products.find((q) => q.id === x.productId); const st = map.get(x.productId)?.byWarehouse?.[w] || 0;
         const parts = x.parts || []; const short = isOut && st < x.qty;
@@ -197,7 +243,7 @@ export function renderMobile(root, { onPc, onSignOut }) {
           </div>` : '';
         return `<div class="m-card m-item" data-pid="${escapeHtml(x.productId)}"><div class="m-row"><b class="m-model">${escapeHtml(p?.groupId || '')}</b><span class="m-row" style="gap:4px"><b class="m-total">${fmtNumber(x.qty)}<small>개</small></b><button type="button" class="m-x" data-del="${i}" aria-label="빼기">✕</button></span></div>
           <div class="m-name">${escapeHtml(p?.name || '')}</div>
-          <div class="m-row"><span class="td-sub ${short ? 'neg' : ''}">${escapeHtml(whName(w))} 재고 ${fmtNumber(st)}${short ? ' · 모자람' : ''}${!isOut ? ` → 입고 후 ${fmtNumber(st + x.qty)}` : ''}</span>
+          <div class="m-row"><span class="td-sub ${short ? 'neg' : ''}">${escapeHtml(whName(w))} 재고 ${fmtNumber(st)}${short ? ' · 모자람' : ''}${!isOut ? ` → 입고 후 ${fmtNumber(st + x.qty)}` : ''}${isMove ? ` → ${escapeHtml(whName(toW))} ${fmtNumber((map.get(x.productId)?.byWarehouse?.[toW] || 0) + x.qty)}` : ''}</span>
             ${parts.length ? '' : `<span class="m-qty"><button type="button" data-dec="${i}">−</button><input type="number" inputmode="numeric" min="1" value="${x.qty}" data-qty="${i}"><button type="button" data-inc="${i}">＋</button></span>`}</div>${calc}</div>`;
       }).join('') : `<div class="m-empty">담은 제품이 없습니다.<br>${isOut ? '' : '파레트별로 세려면 제품을 담은 뒤 카드의 <b>파레트 수량 → ＋ 더하기</b>를 쓰세요.<br>'}<b>📋 목록</b>이나 <b>📷 연속 스캔</b>으로 담으세요.</div>`;
       saveCarts();
@@ -253,10 +299,14 @@ export function renderMobile(root, { onPc, onSignOut }) {
       onDone: (picked) => { picked.forEach(({ productId, qty }) => add(state.products.find((p) => p.id === productId), qty)); },
     }));
     main.querySelector('[data-submit]').addEventListener('click', async (e) => {
-      if (isOut && !get('company').value) { toast('상호를 선택해 주세요.', 'error'); return; }
+      if (isMove && get('wh').value === get('to').value) { toast('보내는 창고와 받는 창고가 같습니다.', 'error'); return; }
+      if (kind === 'out' && !get('company').value) { toast('상호를 선택해 주세요.', 'error'); return; }
       const btn = e.target; btn.disabled = true;
       try {
-        const res = await allowingNegative((neg) => postInOut({
+        const res = isMove ? await allowingNegative((neg) => postTransfer({
+          fromId: get('wh').value, toId: get('to').value, items: cart.items.map((x) => ({ productId: x.productId, qty: x.qty })),
+          bizDate: dateString(), memo: [get('ref').value.trim(), '휴대폰 이동'].filter(Boolean).join(' · '), requestId: cart.req, allowNegative: neg,
+        })) : await allowingNegative((neg) => postInOut({
           type: get('type').value, warehouseId: get('wh').value, companyCode: isOut ? get('company').value : '', refNo: get('ref').value.trim(),
           memo: `휴대폰 ${label}`, items: cart.items.map((x) => ({ productId: x.productId, qty: x.qty })), requestId: cart.req, allowNegative: neg,
         }));
@@ -374,6 +424,8 @@ export function renderMobile(root, { onPc, onSignOut }) {
   }
 
   show();
+  openAssetFromHash(); // 자산 라벨 QR로 들어온 경우
+  window.addEventListener('hashchange', openAssetFromHash);
   const unsub = onStateChange(() => { if (tab === 'lookup' && lookupText) drawLookup(); });
-  return () => unsub?.();
+  return () => { unsub?.(); window.removeEventListener('hashchange', openAssetFromHash); };
 }

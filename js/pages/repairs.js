@@ -54,6 +54,7 @@ function openRepair(id) {
         <dt>${rental ? '대여 장비' : '제품'}</dt><dd><strong>${escapeHtml(what(r))}</strong> <span class="td-sub">${escapeHtml(rental ? '' : (p?.name || '').slice(0, 40))}</span></dd>
         <dt>접수</dt><dd>${escapeHtml(r.acceptDate)} · ${fmtNumber(repairDays(r))}일째</dd>
         <dt>창고</dt><dd>${escapeHtml(whName(r.warehouseId))}</dd>
+        ${(state.rma || []).find((x) => x.id === r.sourceId)?.serialNo ? `<dt>시리얼(S/N)</dt><dd>${escapeHtml(state.rma.find((x) => x.id === r.sourceId).serialNo)}</dd>` : ''}
         <dt>증상</dt><dd style="grid-column:span 3">${escapeHtml(r.symptom || '–')}</dd>
       </dl>
       <ol class="rsteps" aria-label="수리 단계">${STAGES.map((s, i) => `<li class="${stepIdx > i ? 'done' : stepIdx === i ? 'now' : ''}"><span>${stepIdx > i ? '✓' : i + 1}</span>${escapeHtml(s)}</li>`).join('')}</ol>

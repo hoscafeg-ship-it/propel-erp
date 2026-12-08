@@ -103,7 +103,7 @@ export async function createRma(input) {
       id: formatSeqId('R', first, 6), acceptDate: input.acceptDate || dateString(), type, qty, reasonCode: input.reasonCode || '', reason: (input.reason || '').trim(),
       arrivedDate: '', pickupDate: input.pickupDate || '', progress: (input.progress || '').trim(), disposition: '', handler: (input.handler || '').trim(), doneDate: '',
       status: '입고대기', asTeam: '', exchangeProductId: type === '교환' ? (input.exchangeProductId || base.productId || '') : '', exchangeQty: type === '교환' ? (Math.floor(Number(input.exchangeQty)) || qty) : 0,
-      shippedAt: '', shipTxnId: '', receivedWarehouseId: '', condition: '', receiveTxnId: '', inspectionId: '', legacyKey: '', reasonEn,
+      shippedAt: '', shipTxnId: '', receivedWarehouseId: '', condition: '', receiveTxnId: '', inspectionId: '', legacyKey: '', reasonEn, serialNo: String(input.serialNo || '').trim().slice(0, 100),
       ...base, createdAt: now, createdBy: who(), updatedAt: now, updatedBy: who(), version: 1,
     };
     return (await table.append(SHEET.RMA, [row]))[0];
@@ -131,7 +131,7 @@ async function saveRma(rma, label, change) {
   return saved;
 }
 
-const EDITABLE = ['acceptDate', 'type', 'channel', 'productName', 'orderNo', 'receiver', 'mobile', 'address', 'qty', 'reasonCode', 'reason', 'reasonEn', 'pickupDate', 'progress', 'disposition', 'handler', 'asTeam'];
+const EDITABLE = ['acceptDate', 'type', 'channel', 'productName', 'orderNo', 'receiver', 'mobile', 'address', 'qty', 'reasonCode', 'reason', 'reasonEn', 'pickupDate', 'progress', 'disposition', 'handler', 'asTeam', 'serialNo'];
 /** 리스트 칸 고치기 (처리진행·제품처리·처리자·회수접수일·AS팀 등). 재고는 바꾸지 않음 */
 export async function updateRmaInfo(rma, raw) {
   // 불량 사유의 상세사유가 바뀌었고 영어 칸을 직접 고치지 않았으면 다시 번역 (잠금 밖에서)
@@ -335,7 +335,7 @@ export async function applyRmaImport(preview) {
 
 /** 회사 리스트와 같은 양식(상호별 시트, 같은 열)으로 내보낼 표 */
 export function exportRmaSheets(list) {
-  const header = (co) => ['순번', '연', '월', '일', '반품/교환', '주문마켓명', '제품명', co === 'CO02' ? '공구ON 주문번호' : '카페24 주문번호', '수령인', '연락처', '수량', '사유', '상세사유', '입고일', '회수접수일', '처리진행', '제품처리', '처리자', '처리 날짜', '처리 상태', 'AS팀'];
+  const header = (co) => ['순번', '연', '월', '일', '반품/교환', '주문마켓명', '제품명', co === 'CO02' ? '공구ON 주문번호' : '카페24 주문번호', '수령인', '연락처', '수량', '사유', '상세사유', '입고일', '회수접수일', '처리진행', '제품처리', '처리자', '처리 날짜', '처리 상태', 'AS팀', '시리얼번호'];
   const groups = new Map();
   list.forEach((r) => { if (!groups.has(r.companyCode)) groups.set(r.companyCode, []); groups.get(r.companyCode).push(r); });
   return [...groups.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([co, rows]) => ({
@@ -344,7 +344,7 @@ export function exportRmaSheets(list) {
     rows: rows.slice().sort((a, b) => (a.acceptDate + a.id).localeCompare(b.acceptDate + b.id)).map((r, i) => {
       const [y, m, d] = (r.acceptDate || '').split('-');
       return [i + 1, y ? Number(y) : '', m ? Number(m) : '', d ? Number(d) : '', r.type, r.channel, r.productName, r.orderNo, r.receiver, r.mobile, r.qty,
-        codeName('RETURN_REASON', r.reasonCode), r.reason, r.arrivedDate, r.pickupDate, r.progress, r.disposition, r.handler, r.doneDate, r.status, r.asTeam];
+        codeName('RETURN_REASON', r.reasonCode), r.reason, r.arrivedDate, r.pickupDate, r.progress, r.disposition, r.handler, r.doneDate, r.status, r.asTeam, r.serialNo || ''];
     }),
   }));
 }

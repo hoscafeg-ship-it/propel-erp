@@ -127,6 +127,7 @@ export const COLUMNS = {
     // 배송비 청구 (불량·파손 등으로 왕복 운임을 제조사·택배사 등에 청구). 운임 줄은 반품배송비 시트
     c('claimTo', '청구처'), c('claimAmount', '청구금액', 'int'), c('claimStatus', '청구상태'), c('claimDate', '청구일'),
     c('settledAmount', '입금금액', 'int'), c('settledDate', '입금일'), c('claimMemo', '청구메모'),
+    c('serialNo', '시리얼번호'),
   ],
   // 반품·교환 한 건의 운임 한 줄 (출고·회수·재출고·기타)과 영수증 파일(구글 드라이브)
   [SHEET.RMA_FREIGHT]: [

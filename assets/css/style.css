@@ -86,7 +86,7 @@ a { color: var(--brand-dark); }
 .dropdown .item:hover { background: var(--surface-2); }
 .dropdown .meta { color: var(--ink-3); font-size: 12.5px; }
 
-.page { padding: 24px; max-width: 1440px; width: 100%; }
+.page { padding: 24px; max-width: 1800px; width: 100%; }
 .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 18px; }
 .page-head h2 { margin: 0; font-size: 20px; }
 .page-head p { margin: 2px 0 0; color: var(--ink-2); }
@@ -135,6 +135,10 @@ textarea.input { min-height: 72px; resize: vertical; }
 .table-wrap { overflow-x: auto; }
 table.data { width: 100%; border-collapse: collapse; }
 table.data th, table.data td { padding: 10px 14px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+/* 긴 모델코드·제품명은 칸 안에서 줄바꿈 (표가 카드 밖으로 밀려 오른쪽이 잘리지 않게) */
+table.data td { white-space: normal; max-width: 420px; overflow-wrap: anywhere; }
+table.data td .chip, table.data td .btn, table.data td .num, table.data td input, table.data td select { white-space: nowrap; }
+table.data td .btn { overflow-wrap: normal; }
 table.data th { background: var(--surface-2); color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
 table.data td.r, table.data th.r { text-align: right; }
 table.data tbody tr:hover { background: #FAFCFB; }
@@ -375,7 +379,7 @@ body.mobile-mode { background: var(--bg, #F4F6F9); }
 .m-menu-btn { border: 0; background: transparent; font-size: 26px; line-height: 1; padding: 4px 8px; cursor: pointer; }
 .m-main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 150px; }
 .m-pad { padding: 12px; }
-.m-tabs { position: fixed; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(4, 1fr); background: var(--surface, #fff); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom, 0px); z-index: 6; }
+.m-tabs { position: fixed; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(5, 1fr); background: var(--surface, #fff); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom, 0px); z-index: 6; }
 .m-tabs button { border: 0; background: transparent; padding: 8px 0 10px; font-size: 12.5px; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; }
 .m-tabs button span { font-size: 21px; filter: grayscale(1); opacity: .7; }
 .m-tabs button.on { color: var(--brand-dark, #17794A); font-weight: 700; }

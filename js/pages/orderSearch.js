@@ -15,9 +15,10 @@ import { isLineCancelled, cancelTxn, ledgerBetween } from '../services/transacti
 import { openRentalAssign } from '../components/rentalAssign.js';
 import { allowingNegative } from '../components/stockGuard.js';
 
-const f = { q: '', period: '30', company: '', channel: '' }; // 반품·교환은 대부분 한 달 안이라 기본 30일 (늘려서 찾을 수 있음)
+const f = { q: '', period: '30', company: '', channel: '', from: '', to: '' }; // 반품·교환은 대부분 한 달 안이라 기본 30일 (늘려서 찾을 수 있음)
 const model = (pid) => state.products.find((p) => p.id === pid)?.groupId || pid;
 const statusChip = (o) => {
+  if (o._archived) return `<span class="chip mute" title="연도별 보관 파일에 있는 기록 (보기만 가능)">보관 ${o._archived}</span>`;
   if (o.status === '수리 출고' && !o.returnedQty) return '<span class="chip acc">수리 출고</span>';
   if (!o.returnedQty) return '<span class="chip ok">출고</span>';
   return `<span class="chip warn">${escapeHtml(o.status || '반품·교환')}</span>`;
@@ -87,11 +88,11 @@ export function rentFromOrder(order, onChanged) {
 export async function openOrderDetail(order, onChanged) {
   const rmas = (await loadRma()).filter((r) => r.orderId === order.id);
   const cancelled = order.status === '주문취소' || await isLineCancelled(order.txnId, order.line);
-  const left = cancelled ? 0 : order.qty - (order.returnedQty || 0);
+  const left = cancelled || order._archived ? 0 : order.qty - (order.returnedQty || 0); // 보관된 주문은 보기만
   const p = state.products.find((x) => x.id === order.productId);
   const m = openModal({
     title: `주문 ${order.orderNo || order.id}`, wide: true,
-    body: `<dl class="dl">
+    body: `${order._archived ? `<div class="notice">${order._archived}년 보관 파일에 옮겨 둔 주문입니다. 내용 확인만 할 수 있습니다.</div>` : ''}<dl class="dl">
         <dt>출고일 · 상호</dt><dd>${escapeHtml(order.bizDate)} · <span class="chip info">${escapeHtml(codeName('COMPANY', order.companyCode))}</span> ${escapeHtml(order.channel)}</dd>
         <dt>제품</dt><dd><strong>${escapeHtml(p?.groupId || order.productId)}</strong> × ${fmtNumber(order.qty)}<div class="td-sub">${escapeHtml(order.productName || p?.name || '')}</div></dd>
         <dt>수령인</dt><dd>${escapeHtml(order.receiver)}${order.buyer && order.buyer !== order.receiver ? ` <span class="td-sub">(주문자 ${escapeHtml(order.buyer)})</span>` : ''}</dd>
@@ -120,7 +121,8 @@ export function renderOrderSearch(box) {
       <div class="card-body">
         <input class="input big-search" type="search" name="q" value="${escapeHtml(f.q)}" placeholder="송장의 이름, 연락처(뒷자리 4개도 됨), 주소 일부, 주문번호, 모델코드">
         <div class="toolbar" style="padding:12px 0 0;border:0">
-          <select class="input" name="period"><option value="30">최근 30일</option><option value="90">최근 90일</option><option value="180">최근 6개월</option><option value="365">최근 1년</option></select>
+          <select class="input" name="period"><option value="30">최근 30일</option><option value="90">최근 90일</option><option value="180">최근 6개월</option><option value="365">최근 1년</option><option value="custom">직접 지정 (1년 넘은 기록)</option></select>
+          <span data-custom style="display:none;gap:6px;align-items:center"><input class="input" type="date" name="from" value="${escapeHtml(f.from || '')}" aria-label="시작일"> ~ <input class="input" type="date" name="to" value="${escapeHtml(f.to || '')}" aria-label="끝일"></span>
           <select class="input" name="company">${codeOptions('COMPANY', f.company, { allLabel: '전체 상호' })}</select>
           <select class="input" name="channel"><option value="">전체 주문경로</option></select>
           <label class="td-sub" style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-onlydup> 중복 출고 의심만</label>
@@ -130,6 +132,7 @@ export function renderOrderSearch(box) {
       <div data-list><div class="loading"><div class="spinner"></div>주문 상세를 읽는 중</div></div>
     </div>`;
   box.querySelector('[name=period]').value = f.period;
+  box.querySelector('[data-custom]').style.display = f.period === 'custom' ? 'inline-flex' : 'none';
   const list = box.querySelector('[data-list]');
   let rows = []; let page = 1;
   let dupOf = new Map(); let onlyDup = false; // 주문번호 → 취소 안 된 출고 횟수
@@ -137,12 +140,18 @@ export function renderOrderSearch(box) {
   async function load() {
     list.innerHTML = '<div class="loading"><div class="spinner"></div>주문 상세를 읽는 중</div>';
     try {
-      const days = Number(f.period);
-      const d = new Date(); d.setDate(d.getDate() - (days - 1));
-      const from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      rows = await searchOrders({ from, q: f.q, company: f.company, channel: f.channel });
+      let from; let to = dateString();
+      if (f.period === 'custom') {
+        if (!f.from) { list.innerHTML = '<div class="empty"><strong>시작일을 골라 주세요</strong>1년이 넘은 기록은 시작일·끝일을 직접 지정해서 찾습니다. 연도별 보관 파일로 옮긴 기록도 함께 읽습니다.</div>'; return; }
+        from = f.from; to = f.to || dateString();
+        if (from > to) [from, to] = [to, from];
+      } else {
+        const d = new Date(); d.setDate(d.getDate() - (Number(f.period) - 1));
+        from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      }
+      rows = await searchOrders({ from, to, q: f.q, company: f.company, channel: f.channel });
       // 같은 주문번호가 두 번 이상 출고됐는지 (출고를 취소한 줄은 빼고 셈)
-      const [all, lines] = await Promise.all([searchOrders({ from }), ledgerBetween(from, dateString()).catch(() => [])]);
+      const [all, lines] = await Promise.all([searchOrders({ from, to }), ledgerBetween(from, to).catch(() => [])]);
       const cancelled = new Set(lines.filter((l) => l.cancelled === 'Y').map((l) => `${l.txnId}-${l.line}`));
       dupOf = new Map();
       all.forEach((o) => { if (!o.orderNo || o.status === '주문취소' || cancelled.has(`${o.txnId}-${o.line}`)) return; dupOf.set(o.orderNo, (dupOf.get(o.orderNo) || 0) + 1); });
@@ -178,7 +187,11 @@ export function renderOrderSearch(box) {
   box.querySelector('[name=q]').addEventListener('input', (e) => { clearTimeout(timer); timer = setTimeout(() => { f.q = e.target.value; load(); }, 250); });
   box.querySelector('.toolbar').addEventListener('change', (e) => {
     if (e.target.matches('[data-onlydup]')) { onlyDup = e.target.checked; page = 1; draw(); return; }
-    if (e.target.name in f) { f[e.target.name] = e.target.value; load(); }
+    if (e.target.name in f) {
+      f[e.target.name] = e.target.value;
+      if (e.target.name === 'period') box.querySelector('[data-custom]').style.display = f.period === 'custom' ? 'inline-flex' : 'none';
+      load();
+    }
   });
   list.addEventListener('click', (e) => {
     const tr = e.target.closest('tr');

@@ -6,9 +6,11 @@ import { toast, openModal } from '../components/modal.js';
 import { warehouseOptions, codeOptions } from '../components/formParts.js';
 import { navigate } from '../core/router.js';
 import { pickDriveFile } from '../components/drivePicker.js';
+import { allowingNegative } from '../components/stockGuard.js';
+import { uuid } from '../utils/idGenerator.js';
 import {
   linkedFile, pickerApiKey, saveLinkedFile, savePickerApiKey, openDriveBook, openLocalBook, currentBook, readAllSchedules,
-  hasChanged, newSheetNames, markSheetsSeen, diffAndRemember, toReceivingDraft, WATCH_MS, registerDefaults, registerFromSchedule,
+  hasChanged, newSheetNames, markSheetsSeen, diffAndRemember, toReceivingDraft, WATCH_MS, registerDefaults, registerFromSchedule, findReceipt, reviseReceipt,
 } from '../services/unloadingService.js';
 
 const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
@@ -187,18 +189,65 @@ export default {
             <span class="td-sub">입고 초안에 넣을 줄 ${fmtNumber(included.length)} / ${fmtNumber(sc.items.length)} · 모델번호와 똑같은 제품만 자동으로 체크했습니다. 추정·부품 줄은 확인 후 체크하세요.</span><span class="spacer"></span>
             <label class="field" style="min-width:140px;margin:0"><span>입고 창고</span><select class="input" data-wh>${warehouseOptions(sc.warehouse?.id)}</select></label>
             ${unknown.length ? `<button class="btn" data-regall title="못 찾은 줄을 제품으로 등록하거나 기존 제품에 연결하고 사전에 기억합니다">못 찾은 줄 등록·사전 기억 (${unknown.length})</button>` : ''}
-            <button class="btn primary" data-draft ${included.length ? '' : 'disabled'}>입고 초안 만들기</button>
+            <span data-rcv><button class="btn primary" data-draft disabled>입고 확인 중…</button></span>
           </div>
           <p class="td-sub" style="margin-bottom:0">입고 초안은 입고 화면에 품목을 채워 넣기만 합니다. 실제로 내린 수량을 확인하고 "입고 처리"를 눌러야 재고가 바뀝니다.</p>
         </div></div>`;
-      box.querySelector('[data-draft]')?.addEventListener('click', () => {
-        const items = sc.items.filter((i) => ps.get(i.row).include && ps.get(i.row).productId && i.qty > 0).map((i) => ({ productId: ps.get(i.row).productId, qty: i.qty }));
-        toReceivingDraft(sc, box.querySelector('[data-wh]').value, items);
-        navigate('#/transactions?tab=in');
+      // 이미 입고 등록한 일정이면 다시 입고하지 못하게 막고, "입고 수정"만 열어 둠
+      const rcvBox = box.querySelector('[data-rcv]');
+      findReceipt(sc).then((rc) => {
+        if (!box.isConnected || curSc !== sc) return;
+        if (!rc) {
+          rcvBox.innerHTML = `<button class="btn primary" data-draft ${included.length ? '' : 'disabled'}>입고 초안 만들기</button>`;
+          rcvBox.querySelector('[data-draft]').addEventListener('click', () => {
+            const items = sc.items.filter((i) => ps.get(i.row).include && ps.get(i.row).productId && i.qty > 0).map((i) => ({ productId: ps.get(i.row).productId, qty: i.qty }));
+            toReceivingDraft(sc, box.querySelector('[data-wh]').value, items);
+            navigate('#/transactions?tab=in');
+          });
+          return;
+        }
+        const t = rc.txns[0];
+        rcvBox.innerHTML = `<span class="chip ok" title="${escapeHtml(rc.txns.map((x) => x.txnId).join(', '))}">입고 완료 · ${escapeHtml(t.bizDate)} · ${escapeHtml(t.txnId)} · ${fmtNumber(rc.total)}개</span>
+          <button class="btn" data-revise>입고 수정</button>`;
+        box.querySelector('[data-wh]').disabled = true;
+        rcvBox.querySelector('[data-revise]').addEventListener('click', () => openRevise(sc, t));
+      }).catch((err) => {
+        rcvBox.innerHTML = `<span class="td-sub">입고 여부를 확인하지 못했습니다: ${escapeHtml(err.message)}</span>`;
       });
       curPicks = ps; curSc = sc;
     }
     let curSc = null;
+
+    // ---------- 입고 수정: 원래 입고를 취소하고 고친 수량으로 다시 입고 ----------
+    function openRevise(sc, txn) {
+      const byP = new Map();
+      txn.lines.forEach((l) => byP.set(l.productId, (byP.get(l.productId) || 0) + Number(l.qty || 0)));
+      const rows = [...byP.entries()];
+      const m = openModal({
+        title: `입고 수정 · ${txn.txnId}`,
+        wide: true,
+        body: `<p class="td-sub" style="margin-top:0">이 하역 일정은 이미 입고했습니다. 수량을 고치면 <strong>원래 입고(${escapeHtml(txn.txnId)})를 취소하고 고친 수량으로 다시 입고</strong>합니다. 거래 내역에 취소와 재입고가 함께 남습니다. 0으로 하면 그 품목은 빠집니다.</p>
+          <label class="field" style="max-width:220px"><span>입고 창고</span><select class="input" data-rwh>${warehouseOptions(txn.warehouseId)}</select></label>
+          <div class="table-wrap" style="margin-top:8px"><table class="data"><thead><tr><th>모델코드</th><th>제품</th><th class="r">입고한 수량</th><th class="r">고친 수량</th></tr></thead><tbody>
+          ${rows.map(([pid, q]) => { const p = state.products.find((x) => x.id === pid); return `<tr><td class="td-main">${escapeHtml(p?.groupId || pid)}</td><td>${escapeHtml((p?.name || '').slice(0, 40))}</td><td class="r num">${fmtNumber(q)}</td><td class="r"><input class="input" style="max-width:110px;text-align:right" type="number" min="0" inputmode="numeric" data-rq="${escapeHtml(pid)}" value="${q}"></td></tr>`; }).join('')}
+          </tbody></table></div>`,
+        actions: [{ label: '닫기' }, {
+          label: '수정 저장', variant: 'primary', submit: true,
+          onClick: async ({ body }) => {
+            const items = rows.map(([pid]) => ({ productId: pid, qty: Math.max(0, Math.floor(Number(body.querySelector(`[data-rq="${CSS.escape(pid)}"]`).value) || 0)) }));
+            const wh = body.querySelector('[data-rwh]').value;
+            const same = wh === txn.warehouseId && items.every((x) => x.qty === byP.get(x.productId));
+            if (same) { toast('바뀐 내용이 없습니다.', 'info'); return true; }
+            const requestId = uuid();
+            const res = await allowingNegative((neg) => reviseReceipt(sc, txn, items, { warehouseId: wh, allowNegative: neg, requestId }));
+            toast(res ? `입고를 수정했습니다 (취소 후 ${res.txnId}로 다시 입고).` : '입고를 모두 취소했습니다.', 'success');
+            drawDetail();
+            return true;
+          },
+        }],
+      });
+      return m;
+    }
 
     // ---------- 못 찾은 줄: 제품 등록 · 사전 기억 ----------
     // 모델코드가 이미 있는 제품이면 "기존 제품 연결"(사전만), 없으면 "새 제품 등록"(제품 + 사전).
