@@ -4,7 +4,9 @@ import { SHEET, columnsOf, rowToObject } from '../core/schema.js';
 import { state, notifyStateChange } from '../core/state.js';
 import { table, withLock, ApiError, sheetsApi, colLetter } from './api.js';
 import { reserveSequence, writeLog, codeName } from './dbService.js';
-import { buildInOutLines, commitInLock, findShippedOrderNos, duplicateOrderError, archivedYears } from './transactionService.js';
+import { buildInOutLines, commitInLock, findShippedOrderNos, duplicateOrderError, archivedYears, ROW_OUT_TYPES } from './transactionService.js';
+/** 주문경로가 비어 있으면 출고 유형 이름 (소매·수리·대여 등)을 경로로 */
+const typeChannel = (type) => (type && type !== 'OUT_ONLINE' ? (ROW_OUT_TYPES.find(([c]) => c === type)?.[1] || '') : '');
 import { nowString, dateString, phoneKey, cleanPersonName } from '../utils/formatter.js';
 import { formatSeqId } from '../utils/idGenerator.js';
 
@@ -62,7 +64,7 @@ export async function recordOrdersOnly({ companyCode, bizDate, items, status = '
     return appendOrdersInLock(items.map((it, k) => {
       const o = it.order || {};
       return {
-        id: formatSeqId('O', first + k, 7), bizDate: bizDate || dateString(), companyCode, channel: o.channel || it.partner || '',
+        id: formatSeqId('O', first + k, 7), bizDate: bizDate || dateString(), companyCode, channel: o.channel || it.partner || '수리',
         orderNo: o.orderNo || it.refNo || '', orderGroupNo: o.orderGroupNo || '', marketOrderNo: o.marketOrderNo || '',
         productId: '', productName: o.productName || '', qty: it.qty,
         receiver: cleanPersonName(o.receiver), buyer: cleanPersonName(o.buyer), mobile: o.mobile || '', phone: o.phone || '', address: o.address || '',
@@ -95,7 +97,7 @@ export async function postOutWithOrders({ type, warehouseId, companyCode, bizDat
     const rows = withOrder.map(({ it, line }, k) => {
       const o = it.order;
       return {
-        id: formatSeqId('O', first + k, 7), bizDate: line.bizDate, companyCode, channel: o.channel || it.partner || '',
+        id: formatSeqId('O', first + k, 7), bizDate: line.bizDate, companyCode, channel: o.channel || it.partner || typeChannel(line.type),
         orderNo: o.orderNo || it.refNo || '', orderGroupNo: o.orderGroupNo || '', marketOrderNo: o.marketOrderNo || '',
         productId: it.productId, productName: o.productName || '', qty: it.qty,
         receiver: cleanPersonName(o.receiver), buyer: cleanPersonName(o.buyer), mobile: o.mobile || '', phone: o.phone || '', address: o.address || '',

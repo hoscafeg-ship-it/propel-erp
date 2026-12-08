@@ -112,6 +112,9 @@ const KIND_FILTER = [['', '전체 구분'], ['IN', '입고'], ['OUT', '출고'],
 // ---------- 일자·제품별 합계 ----------
 let historyView = 'daily'; // 거래 내역 기본 보기 (같은 날 같은 제품을 한 줄로)
 const effective = (l) => l.cancelled !== 'Y' && l.kind !== 'CXL';
+/** 출고 경로: 주문경로가 없으면 출고 유형 이름 (소매·수리·대여 등) */
+const OUT_TYPE_SHORT = Object.fromEntries(ROW_OUT_TYPES);
+const channelOf = (l) => l.partner || (l.type && l.type !== 'OUT_ONLINE' && OUT_TYPE_SHORT[l.type]) || '(경로 없음)';
 
 /** 원장 줄 → 날짜·제품별 합계 줄 (취소된 거래와 취소 거래는 뺌) */
 export function aggregateDaily(lines) {
@@ -124,7 +127,7 @@ export function aggregateDaily(lines) {
     if (l.kind === 'OUT') {
       r.outQty -= l.qty; r.outLines += 1;
       r.byCompany.set(l.companyCode || '', (r.byCompany.get(l.companyCode || '') || 0) - l.qty);
-      r.byChannel.set(l.partner || '(경로 없음)', (r.byChannel.get(l.partner || '(경로 없음)') || 0) - l.qty);
+      r.byChannel.set(channelOf(l), (r.byChannel.get(channelOf(l)) || 0) - l.qty);
     } else if (l.kind === 'IN') r.inQty += l.qty;
     else if (l.kind === 'TRF') {
       // 창고 이동은 출발 줄만 세서 "출발 → 도착 수량"으로 (출발 −, 도착 + 를 더하면 0이 되어 헷갈리므로)
@@ -155,7 +158,7 @@ export async function openDayProduct(row) {
     ${row.outQty ? `<p class="td-sub" style="margin-top:0">상호별: ${escapeHtml(mapText(row.byCompany, (k) => (k ? codeName('COMPANY', k) : '상호 없음')))} &nbsp;|&nbsp; 주문경로별: ${escapeHtml(mapText(row.byChannel))}</p>` : ''}
     <div class="table-wrap"><table class="data"><thead><tr><th>시각</th><th>유형</th><th>상호 · 경로</th><th>주문번호</th><th class="r">수량</th><th>받는 사람</th><th>거래</th></tr></thead><tbody>
     ${lines.map((l) => { const o = orderOf(l); return `<tr><td class="td-sub">${escapeHtml(l.createdAt.slice(11, 16))}</td><td>${l.type === 'TRF_OUT' ? `창고 이동<div class="td-sub">${escapeHtml(warehouseLabel(l.warehouseId))} → ${escapeHtml(warehouseLabel(l.counterWarehouseId))}</div>` : escapeHtml(codeName('TXN_TYPE', l.type))}</td>
-      <td>${l.companyCode ? `<span class="chip info">${escapeHtml(codeName('COMPANY', l.companyCode))}</span>` : ''}<div class="td-sub">${escapeHtml(l.partner || '')}</div></td>
+      <td>${l.companyCode ? `<span class="chip info">${escapeHtml(codeName('COMPANY', l.companyCode))}</span>` : ''}<div class="td-sub">${escapeHtml(l.kind === 'OUT' ? channelOf(l) : (l.partner || ''))}</div></td>
       <td class="td-sub">${escapeHtml(l.refNo || '')}</td><td class="r">${l.type === 'TRF_OUT' ? `<span class="num">${fmtNumber(-l.qty)}</span>` : qtyHtml(l.qty)}</td>
       <td>${o ? `${escapeHtml(o.receiver)}<div class="td-sub">${escapeHtml(formatPhone(o.mobile || o.phone))}</div>` : ''}</td>
       <td><a href="#" data-txn="${escapeHtml(l.txnId)}" class="td-sub">${escapeHtml(l.txnId)}</a></td></tr>`; }).join('')}
@@ -164,7 +167,7 @@ export async function openDayProduct(row) {
 }
 
 export function renderTxnHistory(box, { kinds = null, title = '거래 내역' } = {}) {
-  const f = { period: '7', from: '', to: '', kind: kinds ? kinds[0] : '', wh: '', q: '', company: '' };
+  const f = { period: '7', from: '', to: '', kind: kinds ? kinds[0] : '', wh: '', q: '', company: '', otype: '' };
   let view = kinds ? 'txn' : historyView;
   [f.from, f.to] = periodRange(f.period);
   let page = 1;
@@ -178,6 +181,7 @@ export function renderTxnHistory(box, { kinds = null, title = '거래 내역' } 
         ${kinds ? '' : `<select class="input" name="kind">${KIND_FILTER.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>`}
         <select class="input" name="wh">${warehouseOptions('', { all: true, includeInactive: true })}</select>
         ${kinds ? '' : `<select class="input" name="company">${codeOptions('COMPANY', '', { allLabel: '전체 상호' })}</select>`}
+        ${kinds ? '' : `<select class="input" name="otype" aria-label="출고 유형" style="width:auto"><option value="">전체 출고 유형</option>${ROW_OUT_TYPES.map(([c, l]) => `<option value="${c}">${l}</option>`).join('')}</select>`}
         <input class="input grow" type="search" name="q" placeholder="거래ID, 모델코드, 주문번호, 주문경로, 업무번호">
       </div>
       <div data-list><div class="loading"><div class="spinner"></div>거래기록을 읽는 중</div></div>
@@ -200,13 +204,14 @@ export function renderTxnHistory(box, { kinds = null, title = '거래 내역' } 
     return txns.filter((t) => (!f.kind ? (!kinds || kinds.includes(t.kind)) : t.kind === f.kind)
       && (!f.wh || t.lines.some((l) => l.warehouseId === f.wh))
       && (!f.company || t.lines.some((l) => l.companyCode === f.company))
+      && (!f.otype || t.lines.some((l) => l.type === f.otype))
       && (!q || t.txnId.toLowerCase().includes(q) || String(t.refNo).toLowerCase().includes(q)
-        || t.lines.some((l) => { const p = state.products.find((x) => x.id === l.productId); return String(l.refNo).toLowerCase().includes(q) || String(l.taskNo || '').toLowerCase().includes(q) || String(l.partner || '').toLowerCase().includes(q) || (p && [p.name, p.groupId, p.barcode].some((v) => String(v).toLowerCase().includes(q))); })));
+        || t.lines.some((l) => { const p = state.products.find((x) => x.id === l.productId); return String(l.refNo).toLowerCase().includes(q) || String(l.taskNo || '').toLowerCase().includes(q) || channelOf(l).toLowerCase().includes(q) || (p && [p.name, p.groupId, p.barcode].some((v) => String(v).toLowerCase().includes(q))); })));
   }
   function dailyRows() {
     const q = f.q.trim().toLowerCase();
-    const lines = allLines.filter((l) => (!f.kind || l.kind === f.kind) && (!f.wh || l.warehouseId === f.wh) && (!f.company || l.companyCode === f.company)
-      && (!q || (() => { const p = state.products.find((x) => x.id === l.productId); return [p?.name, p?.groupId, p?.barcode, l.partner, l.refNo].some((v) => String(v || '').toLowerCase().includes(q)); })()));
+    const lines = allLines.filter((l) => (!f.kind || l.kind === f.kind) && (!f.wh || l.warehouseId === f.wh) && (!f.company || l.companyCode === f.company) && (!f.otype || l.type === f.otype)
+      && (!q || (() => { const p = state.products.find((x) => x.id === l.productId); return [p?.name, p?.groupId, p?.barcode, channelOf(l), l.refNo].some((v) => String(v || '').toLowerCase().includes(q)); })()));
     return aggregateDaily(lines);
   }
   function drawDaily() {
@@ -221,7 +226,7 @@ export function renderTxnHistory(box, { kinds = null, title = '거래 내역' } 
         { label: '제품', html: (r) => { const p = state.products.find((x) => x.id === r.productId); return `<span class="td-main">${escapeHtml(p?.groupId || r.productId)}</span><div class="td-sub">${escapeHtml((p?.name || '').slice(0, 26))}</div>`; } },
         { label: '출고', align: 'r', html: (r) => (r.outQty ? `<strong class="num" style="font-size:16px">${fmtNumber(r.outQty)}</strong><div class="td-sub">주문 ${fmtNumber(r.outLines)}건</div>` : '<span class="td-sub">–</span>') },
         { label: '상호별', html: (r) => [...r.byCompany.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="chip info">${escapeHtml(k ? codeName('COMPANY', k) : '상호 없음')} ${fmtNumber(v)}</span>`).join('') },
-        { label: '주문경로별', html: (r) => `<span class="td-sub" style="white-space:normal">${escapeHtml(mapText(r.byChannel))}</span>` },
+        { label: '경로·유형별', html: (r) => `<span class="td-sub" style="white-space:normal">${escapeHtml(mapText(r.byChannel))}</span>` },
         { label: '입고', align: 'r', html: (r) => (r.inQty ? `<span class="num qty-plus">+${fmtNumber(r.inQty)}</span>` : '') },
         { label: '창고 이동', html: (r) => movesHtml(r.moves) },
         { label: '조정 등', align: 'r', html: (r) => (r.otherNet ? qtyHtml(r.otherNet) : '') },

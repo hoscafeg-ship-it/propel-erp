@@ -11,7 +11,7 @@ import { resolve } from '../services/dictionaryService.js';
 import { codeName } from '../services/dbService.js';
 import { navigate } from '../core/router.js';
 import { openTxnDetail } from './transactions.js';
-import { isLineCancelled, cancelTxn, ledgerBetween } from '../services/transactionService.js';
+import { ROW_OUT_TYPES, isLineCancelled, cancelTxn, ledgerBetween } from '../services/transactionService.js';
 import { openRentalAssign } from '../components/rentalAssign.js';
 import { allowingNegative } from '../components/stockGuard.js';
 
@@ -124,7 +124,7 @@ export function renderOrderSearch(box) {
           <select class="input" name="period"><option value="30">최근 30일</option><option value="90">최근 90일</option><option value="180">최근 6개월</option><option value="365">최근 1년</option><option value="custom">직접 지정 (1년 넘은 기록)</option></select>
           <span data-custom style="display:none;gap:6px;align-items:center"><input class="input" type="date" name="from" value="${escapeHtml(f.from || '')}" aria-label="시작일"> ~ <input class="input" type="date" name="to" value="${escapeHtml(f.to || '')}" aria-label="끝일"></span>
           <select class="input" name="company">${codeOptions('COMPANY', f.company, { allLabel: '전체 상호' })}</select>
-          <select class="input" name="channel"><option value="">전체 주문경로</option></select>
+          <select class="input" name="channel"><option value="">전체 경로·유형</option></select>
           <label class="td-sub" style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-onlydup> 중복 출고 의심만</label>
           <span class="td-sub" data-ocount></span>
         </div>
@@ -149,15 +149,22 @@ export function renderOrderSearch(box) {
         const d = new Date(); d.setDate(d.getDate() - (Number(f.period) - 1));
         from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       }
-      rows = await searchOrders({ from, to, q: f.q, company: f.company, channel: f.channel });
       // 같은 주문번호가 두 번 이상 출고됐는지 (출고를 취소한 줄은 빼고 셈)
       const [all, lines] = await Promise.all([searchOrders({ from, to }), ledgerBetween(from, to).catch(() => [])]);
+      // 주문경로가 빈 예전 주문은 출고 유형(소매·수리·대여 등)을 경로로 보여 줌
+      const typeOf = new Map(lines.map((l) => [`${l.txnId}-${l.line}`, l.type]));
+      const short = Object.fromEntries(ROW_OUT_TYPES);
+      const fill = (o) => { if (!o.channel) { const t = typeOf.get(`${o.txnId}-${o.line}`); if (t && t !== 'OUT_ONLINE' && short[t]) o.channel = short[t]; } return o; };
+      all.forEach(fill);
+      rows = (await searchOrders({ from, to, q: f.q, company: f.company })).map(fill).filter((o) => !f.channel || o.channel === f.channel);
       const cancelled = new Set(lines.filter((l) => l.cancelled === 'Y').map((l) => `${l.txnId}-${l.line}`));
       dupOf = new Map();
       all.forEach((o) => { if (!o.orderNo || o.status === '주문취소' || cancelled.has(`${o.txnId}-${o.line}`)) return; dupOf.set(o.orderNo, (dupOf.get(o.orderNo) || 0) + 1); });
       const sel = box.querySelector('[name=channel]');
       const cur = sel.value;
-      sel.innerHTML = `<option value="">전체 주문경로</option>${orderChannels().map((c) => `<option ${c === cur ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}`;
+      const typeNames = ROW_OUT_TYPES.filter(([c]) => c !== 'OUT_ONLINE').map(([, l]) => l);
+      const chans = [...new Set([...orderChannels(), ...all.map((o) => o.channel).filter(Boolean)])].filter((c) => !typeNames.includes(c)).sort();
+      sel.innerHTML = `<option value="">전체 경로·유형</option><optgroup label="온라인 주문경로">${chans.map((c) => `<option ${c === cur ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}</optgroup><optgroup label="출고 유형">${typeNames.map((c) => `<option ${c === cur ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}</optgroup>`;
       page = 1; draw();
     } catch (e) { list.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`; }
   }
