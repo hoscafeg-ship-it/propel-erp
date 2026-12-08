@@ -78,6 +78,10 @@ export function renderHeader(el, { onSignOut, onMobile }) {
     e.preventDefault();
     const q = e.target.elements.q.value.trim();
     searchDrop.hidden = true;
+    // 라벨 바코드·QR을 스캐너로 찍으면 그 건을 바로 엶: R=반품·교환(검수 라벨), A=자산, S=수리
+    const code = (q.match(/[?&]open=([A-Za-z]\d{3,})/)?.[1] || q).toUpperCase();
+    const page = { R: 'returns', A: 'assets', S: 'repairs' }[code[0]];
+    if (page && /^[RAS]\d{6}$/.test(code)) { e.target.elements.q.value = ''; navigate(`#/${page}?open=${encodeURIComponent(code)}`); return; }
     navigate(`#/products${q ? `?q=${encodeURIComponent(q)}` : ''}`);
   });
   el.querySelector('[data-bell]').addEventListener('click', (e) => {

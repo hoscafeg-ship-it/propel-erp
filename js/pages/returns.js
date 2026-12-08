@@ -396,6 +396,9 @@ export default {
       const r = state.rma.find((x) => x.id === tr.querySelector('[data-open]')?.dataset.open); if (r) openDetail(r);
     });
     unsubscribe = onStateChange(() => { if (state.rma && state.rmaFreight) draw(); });
+    // 위쪽 통합 검색창에서 접수번호 바코드를 스캔해 들어온 경우
+    const openId = params?.get('open');
+    if (openId) { const r = state.rma.find((x) => x.id.toLowerCase() === openId.toLowerCase()); if (r) openDetail(r); else toast(`접수번호 ${openId}을(를) 찾지 못했습니다.`, 'error'); }
   },
   destroy() { unsubscribe?.(); unsubscribe = null; },
 };

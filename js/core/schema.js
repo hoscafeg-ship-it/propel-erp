@@ -142,7 +142,7 @@ export const COLUMNS = {
     c('status', '상태'), c('orderDate', '발주일'), c('shipInfo', '선적정보'), c('eta', '도착예정일'), c('arrivedDate', '도착일'),
     c('doneDate', '종결일'), c('result', '처리결과'), c('memo', '메모'), ...AUDIT,
     // 추가 (맨 뒤에만)
-    c('reason', '발주사유'),
+    c('reason', '발주사유'), c('photos', '사진'),
   ],
   [SHEET.INSPECTIONS]: [
     c('id', '검수ID'), c('sourceType', '원천'), c('sourceId', '원천번호'), c('productId', '제품ID'), c('assetId', '대여장비코드'),

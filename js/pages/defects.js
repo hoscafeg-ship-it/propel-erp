@@ -5,8 +5,10 @@ import { renderTable } from '../components/table.js';
 import { openModal, toast } from '../components/modal.js';
 import { downloadWorkbook } from '../utils/fileReader.js';
 import { loadRma } from '../services/rmaService.js';
+import { receiptPreviewUrl } from '../services/freightService.js';
+import { openNewProductDialog } from '../components/newProduct.js';
 import {
-  loadDefects, allRows, addDefects, updateDefect, moveDefects, defectWorkbook, isLate, ageDays,
+  loadDefects, allRows, addDefects, updateDefect, moveDefects, defectWorkbook, isLate, ageDays, photosOf, attachDefectPhotos, removeDefectPhoto,
   DEFECT_KINDS, REASONS, reasonOf, OPEN_STATUSES, RESULTS,
 } from '../services/defectService.js';
 
@@ -27,7 +29,7 @@ function openForm(d = null, preset = {}, onDone = () => {}) {
       <label class="field"><span>발주 사유</span><select class="input" name="reason">${REASONS.map((k) => `<option ${k === v.reason ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
       <label class="field" data-kindbox ${v.reason === '불량' ? '' : 'hidden'}><span>불량 구분</span><select class="input" name="kind">${DEFECT_KINDS.map((k) => `<option ${k === v.kind ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
       <label class="field"><span>연결 번호 (반품·수리·하역, 선택)</span><input class="input" name="sourceId" list="df-src" value="${escapeHtml(v.sourceId || '')}" placeholder="예: R000123"><datalist id="df-src">${rmaIds.map((x) => `<option value="${escapeHtml(x)}">`).join('')}</datalist></label>
-      <label class="field"><span>모델코드 (제품이면)</span><input class="input" name="itemCode" list="df-prod" value="${escapeHtml(v.itemCode || '')}" placeholder="고르면 품목이 채워짐"><datalist id="df-prod">${products.slice(0, 3000).map((p) => `<option value="${escapeHtml(p.groupId)}">${escapeHtml(p.name)}</option>`).join('')}</datalist></label>
+      <label class="field"><span>모델코드 (제품이면)</span><input class="input" name="itemCode" list="df-prod" value="${escapeHtml(v.itemCode || '')}" placeholder="고르면 품목이 채워짐"><button type="button" class="btn sm" data-newprod style="margin-top:4px;align-self:flex-start">＋ 새 모델코드 등록</button><datalist id="df-prod">${products.slice(0, 3000).map((p) => `<option value="${escapeHtml(p.groupId)}">${escapeHtml(p.name)}</option>`).join('')}</datalist></label>
       <label class="field"><span>수량 *</span><input class="input" name="qty" inputmode="numeric" value="${escapeHtml(String(v.qty || ''))}"></label>
       <label class="field full"><span>품목 * (제품명 또는 부품 이름)</span><input class="input" name="itemName" value="${escapeHtml(v.itemName || '')}" placeholder="예: 감속기어 세트 / [프로펠] 충전 예초기 DWC100L"></label>
       <label class="field full"><span data-deflabel>${v.reason === '불량' ? '불량 내용' : '발주 내용·메모'}</span><input class="input" name="defect" value="${escapeHtml(v.defect || '')}" placeholder="예: 입고 검수 때 시동 불량 3대 / 배송 중 파손"></label>
@@ -35,16 +37,52 @@ function openForm(d = null, preset = {}, onDone = () => {}) {
       <label class="field"><span>도착 예정일</span><input class="input" type="date" name="eta" value="${escapeHtml(v.eta || '')}"></label>
       <label class="field"><span>선적 정보 (컨테이너·B/L)</span><input class="input" name="shipInfo" value="${escapeHtml(v.shipInfo || '')}" placeholder="예: 12월 2차 컨테이너"></label>
       <label class="field"><span>메모</span><input class="input" name="memo" value="${escapeHtml(v.memo || '')}"></label>
+      <div class="field full"><span>사진 (불량 부위·포장 상태 등, 여러 장 가능)</span>
+        <div data-photos style="display:flex;gap:8px;flex-wrap:wrap;margin:4px 0"></div>
+        <label class="btn sm" style="align-self:flex-start">📷 사진 추가<input type="file" accept="image/*,application/pdf" multiple data-photo-input hidden></label>
+        <span class="td-sub">사진은 작게 줄여 구글 드라이브 "PROPEL ERP 발주 사진" 폴더에 저장됩니다.</span></div>
     </div>
     ${d ? `<p class="td-sub" style="margin:8px 0 0">상태 <strong>${escapeHtml(d.status)}</strong> · 등록 ${escapeHtml(String(d.createdAt || '').slice(0, 10))}${d.orderDate ? ` · 발주 ${escapeHtml(d.orderDate)}` : ''}${d.arrivedDate ? ` · 도착 ${escapeHtml(d.arrivedDate)}` : ''}${d.result ? ` · 결과 ${escapeHtml(d.result)}` : ''}</p>` : ''}`,
     actions: [
       { label: '닫기' },
+      ...(d ? [{ label: 'PDF로 저장', onClick: async () => { await printOrderSheet(cur || d); toast('인쇄 창에서 대상을 "PDF로 저장"으로 고르세요.', 'info'); return false; } }] : []),
       ...(d && d.status === '도착' && d.productId ? [{ label: '입고 화면으로', onClick: () => { state.draft = { tab: 'in', type: 'IN_PO', items: [{ productId: d.productId, qty: d.qty }], from: `발주 ${d.id}`, memo: `발주 ${d.id} 도착분` }; location.hash = '#/transactions'; } }] : []),
       ...(d ? [] : [{ label: '저장하고 계속 입력', onClick: async ({ body }) => { await submit(body, false); body.querySelector('[name=itemName]').value = ''; body.querySelector('[name=itemCode]').value = ''; body.querySelector('[name=qty]').value = '1'; body.querySelector('[name=defect]').value = ''; toast('등록했습니다. 다음 줄을 입력하세요.', 'success'); return false; } }]),
       { label: d ? '저장' : '등록', variant: 'primary', submit: true, onClick: ({ body }) => submit(body, true) },
     ],
   });
   const body = m.body;
+  // ---------- 사진: 등록 전에는 고른 파일을 들고 있다가 등록 직후 올림, 기존 건은 바로 올림 ----------
+  let cur = d; let pending = [];
+  const photoBox = body.querySelector('[data-photos]');
+  const thumb = (src, label, key) => `<div style="position:relative;width:84px"><div style="width:84px;height:84px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface-2);display:flex;align-items:center;justify-content:center">${src ? `<img src="${escapeHtml(src)}" alt="" style="width:100%;height:100%;object-fit:cover">` : '<span class="td-sub">PDF</span>'}</div><div class="td-sub" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(label)}</div><button type="button" class="btn sm" data-delphoto="${escapeHtml(key)}" style="position:absolute;top:2px;right:2px;padding:0 6px" aria-label="사진 빼기">✕</button></div>`;
+  const drawPhotos = async () => {
+    const saved = photosOf(cur);
+    const urls = await Promise.all(saved.map((x) => (x.type === 'application/pdf' ? '' : receiptPreviewUrl({ fileId: x.id }).catch(() => ''))));
+    photoBox.innerHTML = saved.map((x, i) => `<a href="${escapeHtml(x.link)}" target="_blank" rel="noopener" style="text-decoration:none">${thumb(urls[i], x.name, `s:${x.id}`)}</a>`).join('')
+      + pending.map((f, i) => thumb(/^image\//.test(f.type) ? URL.createObjectURL(f) : '', `${f.name} (등록 때 올림)`, `p:${i}`)).join('')
+      || '<span class="td-sub">첨부한 사진이 없습니다.</span>';
+  };
+  drawPhotos();
+  body.querySelector('[data-photo-input]').addEventListener('change', async (e) => {
+    const files = [...e.target.files]; e.target.value = '';
+    if (!files.length) return;
+    if (!cur) { pending.push(...files); drawPhotos(); return; }
+    try { toast(`사진 ${files.length}장 올리는 중…`, 'info'); cur = await attachDefectPhotos(cur, files); drawPhotos(); onDone(); toast('사진을 올렸습니다.', 'success'); } catch (err) { toast(err.message, 'error'); }
+  });
+  photoBox.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-delphoto]'); if (!b) return;
+    e.preventDefault();
+    const [t, k] = b.dataset.delphoto.split(/:(.*)/s);
+    if (t === 'p') { pending.splice(Number(k), 1); drawPhotos(); return; }
+    try { cur = await removeDefectPhoto(cur, k); drawPhotos(); onDone(); toast('사진을 뺐습니다 (드라이브 파일은 남아 있음).', 'success'); } catch (err) { toast(err.message, 'error'); }
+  });
+  body.querySelector('[data-newprod]').addEventListener('click', () => openNewProductDialog(body.querySelector('[name=itemCode]').value || body.querySelector('[name=itemName]').value, (p) => {
+    body.querySelector('[name=itemCode]').value = p.groupId;
+    body.querySelector('[name=itemName]').value = p.name;
+    body.querySelector('#df-prod')?.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(p.groupId)}">${escapeHtml(p.name)}</option>`);
+    products.push(p);
+  }, { note: '발주 화면에서 등록' }));
   const code = body.querySelector('[name=itemCode]');
   code.addEventListener('change', () => {
     const p = products.find((x) => x.groupId === code.value.trim().toUpperCase());
@@ -61,7 +99,14 @@ function openForm(d = null, preset = {}, onDone = () => {}) {
       itemCode: val('itemCode'), productId: p?.id || '', itemName: val('itemName'), qty: val('qty'), defect: val('defect'),
       supplier: val('supplier'), eta: val('eta'), shipInfo: val('shipInfo'), memo: val('memo'),
     };
-    if (d) await updateDefect(d, raw); else await addDefects([raw]);
+    if (cur) { const [saved] = await updateDefect(cur, raw); cur = saved || cur; } else {
+      const [row] = await addDefects([raw]);
+      if (pending.length) {
+        try { await attachDefectPhotos(row, pending); } catch (err) { toast(`발주는 등록했지만 사진을 올리지 못했습니다: ${err.message}`, 'error'); }
+        pending = [];
+      }
+      if (!close) drawPhotos();
+    }
     onDone();
     if (close) toast(d ? '저장했습니다.' : '등록했습니다.', 'success');
     return close ? true : false;
@@ -78,6 +123,35 @@ function fillFromRma(body, id) {
   if (r.type === '교환') body.querySelector('[name=kind]').value = '교환';
   else if (body.querySelector('[name=kind]').value === '초기불량') body.querySelector('[name=kind]').value = '반품수리';
   set('itemCode', p?.groupId); set('itemName', p?.name || r.productName); set('defect', [r.reason, r.symptom].filter(Boolean).join(' / '));
+}
+
+/** 발주 한 건 PDF (내용 + 사진) */
+async function printOrderSheet(d) {
+  const p = state.products.find((x) => x.id === d.productId);
+  const photos = photosOf(d);
+  const urls = await Promise.all(photos.map((x) => (x.type === 'application/pdf' ? '' : receiptPreviewUrl({ fileId: x.id }).catch(() => ''))));
+  const row = (k, val) => `<tr><th>${k}</th><td>${escapeHtml(String(val ?? ''))}</td></tr>`;
+  const style = document.createElement('style');
+  style.textContent = `#print-area{display:none}
+    @media print{@page{size:A4;margin:12mm}body>*:not(#print-area){display:none!important}#print-area{display:block;color:#000;font:10pt "Noto Sans KR",Pretendard,"Malgun Gothic",sans-serif;width:184mm;max-width:100%}}
+    #print-area,#print-area *{box-sizing:border-box}
+    #print-area h1{font-size:16pt;margin:0 0 1mm}#print-area .sub{color:#444;margin-bottom:5mm}
+    #print-area table{width:100%;border-collapse:collapse;margin-bottom:6mm}#print-area th,#print-area td{border:1px solid #bbb;padding:1.5mm 2mm;text-align:left;vertical-align:top}
+    #print-area th{background:#eee;width:28mm;white-space:nowrap}#print-area h2{font-size:12pt;margin:0 0 3mm}
+    #print-area .grid{display:grid;grid-template-columns:1fr 1fr;gap:4mm}#print-area figure{margin:0;border:1px solid #bbb;padding:2mm;break-inside:avoid}
+    #print-area figure img{width:100%;max-height:105mm;object-fit:contain;display:block}#print-area figcaption{font-size:8pt;margin-top:1mm;word-break:break-all}`;
+  const area = document.createElement('div');
+  area.id = 'print-area';
+  area.innerHTML = `<h1>발주 ${escapeHtml(d.id)}</h1><div class="sub">${escapeHtml([reasonOf(d), d.kind].filter(Boolean).join(' · '))} · 상태 ${escapeHtml(d.status)} · 출력 ${dateString()}</div>
+    <table>${row('모델코드', d.itemCode || p?.groupId)}${row('품목', d.itemName)}${row('수량', fmtNumber(d.qty))}${row(reasonOf(d) === '불량' ? '불량 내용' : '내용', d.defect)}
+    ${row('연결', [d.sourceType, d.sourceId].filter(Boolean).join(' '))}${row('공급사', d.supplier)}${row('발주일', d.orderDate)}${row('선적 정보', d.shipInfo)}${row('도착 예정일', d.eta)}${row('도착일', d.arrivedDate)}${row('처리 결과', d.result)}${row('메모', d.memo)}
+    ${row('등록', `${String(d.createdAt || '').slice(0, 10)} ${d.createdBy || ''}`)}</table>
+    ${photos.length ? `<h2>사진 (${photos.length}장)</h2><div class="grid">${photos.map((x, i) => `<figure>${urls[i] ? `<img src="${escapeHtml(urls[i])}" alt="">` : `<div style="padding:8mm 2mm">PDF 파일</div>`}<figcaption>${escapeHtml(x.name)}<br>${escapeHtml(x.link)}</figcaption></figure>`).join('')}</div>` : ''}`;
+  document.head.append(style); document.body.append(area);
+  await Promise.all([...area.querySelectorAll('img')].map((img) => (img.complete ? null : new Promise((ok) => { img.onload = ok; img.onerror = ok; }))));
+  const cleanup = () => { area.remove(); style.remove(); window.removeEventListener('afterprint', cleanup); };
+  window.addEventListener('afterprint', cleanup);
+  window.print();
 }
 
 /** 진행 현황표 인쇄 → PDF로 저장 */

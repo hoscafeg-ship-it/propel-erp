@@ -3,7 +3,8 @@
 // 수리 화면에서 "새로 발주"로 넣은 부품도 목록에 함께 보여 줌 (처리는 수리 화면에서)
 import { SHEET } from '../core/schema.js';
 import { state, notifyStateChange } from '../core/state.js';
-import { table, withLock, ApiError } from './api.js';
+import { table, withLock, ApiError, driveApi } from './api.js';
+import { shrinkImage } from './freightService.js';
 import { reserveSequence, writeLog } from './dbService.js';
 import { loadRepairs } from './repairService.js';
 import { nowString, dateString } from '../utils/formatter.js';
@@ -127,12 +128,57 @@ async function save(list, patchOf, label) {
   return saved;
 }
 
+// ---------- 사진 ----------
+/** 사진 목록 [{ id, name, type, link }] (시트에는 JSON 글자로 저장) */
+export function photosOf(d) {
+  try { const a = JSON.parse(d?.photos || '[]'); return Array.isArray(a) ? a.filter((x) => x && x.id) : []; } catch { return []; }
+}
+const PHOTO_FOLDER_KEY = 'propel.defectPhotoFolder';
+async function photoFolder() {
+  const key = `${PHOTO_FOLDER_KEY}.${who()}`;
+  try { const saved = localStorage.getItem(key); if (saved) return saved; } catch { /* 새로 만듦 */ }
+  const f = await driveApi.createFolder('PROPEL ERP 발주 사진', { propel: 'defectPhotos' });
+  try { localStorage.setItem(key, f.id); } catch { /* 다음에 새 폴더 */ }
+  return f.id;
+}
+/** 사진 올리기 (여러 장). 작게 줄여 구글 드라이브 "PROPEL ERP 발주 사진" 폴더에 저장하고 링크 공유 */
+export async function attachDefectPhotos(d, files) {
+  const list = [...(files || [])].filter(Boolean);
+  if (!list.length) return d;
+  const bad = list.find((f) => !/^image\/|^application\/pdf$/.test(f.type));
+  if (bad) throw new ApiError('validation', `사진(JPG·PNG) 또는 PDF만 올릴 수 있습니다: ${bad.name}`);
+  let folder = '';
+  try { folder = await photoFolder(); } catch (e) { console.warn('발주 사진 폴더를 만들지 못해 드라이브 최상위에 올림', e); }
+  const added = [];
+  const start = photosOf(d).length;
+  for (const [i, file] of list.entries()) {
+    const up = await shrinkImage(file);
+    if (up.size > 10 * 1048576) throw new ApiError('validation', `파일이 너무 큽니다: ${file.name} (10MB 이하)`);
+    const ext = up.type === 'application/pdf' ? 'pdf' : up.type === 'image/png' ? 'png' : 'jpg';
+    const name = `${d.id}_${String(start + i + 1).padStart(2, '0')}_${dateString().replace(/-/g, '')}.${ext}`;
+    const meta = (p) => ({ name, mimeType: up.type, parents: p ? [p] : [], appProperties: { propel: 'defectPhoto', defectId: d.id } });
+    let f;
+    try { f = await driveApi.upload(up, meta(folder)); } catch (e) {
+      if (folder && (e.status === 404 || e.status === 403)) { try { localStorage.removeItem(`${PHOTO_FOLDER_KEY}.${who()}`); } catch { /* 무시 */ } folder = await photoFolder(); f = await driveApi.upload(up, meta(folder)); } else throw e;
+    }
+    try { await driveApi.shareByLink(f.id); } catch (e) { console.warn('사진 링크 공유 실패 — 올린 사람만 볼 수 있음', e); }
+    added.push({ id: f.id, name, type: up.type, link: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view` });
+  }
+  const [next] = await save([d], (cur) => ({ photos: JSON.stringify([...photosOf(cur), ...added]) }), '사진 첨부');
+  return next;
+}
+/** 사진 빼기 (드라이브 파일은 남겨 둠) */
+export async function removeDefectPhoto(d, fileId) {
+  const [next] = await save([d], (cur) => ({ photos: JSON.stringify(photosOf(cur).filter((x) => x.id !== fileId)) }), '사진 삭제');
+  return next;
+}
+
 /** 엑셀 시트 */
 export function defectWorkbook(rows) {
-  const header = ['발주ID', '발주사유', '구분', '연결', '모델코드', '품목', '수량', '불량내용', '공급사', '상태', '발주일', '선적정보', '도착예정일', '도착일', '지연', '종결일', '처리결과', '메모'];
+  const header = ['발주ID', '발주사유', '구분', '연결', '모델코드', '품목', '수량', '불량내용', '공급사', '상태', '발주일', '선적정보', '도착예정일', '도착일', '지연', '종결일', '처리결과', '메모', '사진 링크'];
   return [{
     name: '발주', header,
     rows: rows.map((d) => [d.id, reasonOf(d), d.kind, [d.sourceType, d.sourceId].filter(Boolean).join(' '), d.itemCode, d.itemName, d.qty, d.defect, d.supplier, d.status,
-      d.orderDate, d.shipInfo, d.eta, d.arrivedDate, isLate(d) ? '지연' : '', d.doneDate, d.result, d.memo]),
+      d.orderDate, d.shipInfo, d.eta, d.arrivedDate, isLate(d) ? '지연' : '', d.doneDate, d.result, d.memo, photosOf(d).map((x) => x.link).join(' ')]),
   }];
 }

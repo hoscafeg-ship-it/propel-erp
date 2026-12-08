@@ -115,7 +115,7 @@ export async function removeFreight(rma, line, reason = '') {
 
 // ---------- 영수증 ----------
 /** 사진은 긴 변 1600px JPEG로 줄여서 올림(휴대폰 사진 3~5MB → 보통 300KB 안팎). PDF는 그대로 */
-async function shrinkImage(file) {
+export async function shrinkImage(file) {
   if (!/^image\//.test(file.type) || file.type === 'image/gif') return file;
   try {
     const bmp = await createImageBitmap(file);
