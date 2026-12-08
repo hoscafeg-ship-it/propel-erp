@@ -464,8 +464,11 @@ function fromNote(note) {
   const t = sq(note);
   const ty = [['소매', 'OUT_RETAIL'], ['수리', 'OUT_REPAIR'], ['대여', 'OUT_RENTAL'], ['교환', 'OUT_EXCHANGE'], ['로켓', 'OUT_ROCKET'], ['기타', 'OUT_ETC'], ['온라인', 'OUT_ONLINE']].find(([w]) => t.includes(w));
   if (ty) out.otype = ty[1];
-  const whs = state.warehouses.filter((w) => w.active !== 'N' && w.name && t.includes(sq(w.name).replace(/창고$/, '')));
-  if (whs.length === 1) { out.wh = whs[0].id; out.whManual = true; }
+  // 가장 긴 이름부터 (메모에 "남도2창고"가 있으면 "남도"가 아니라 "남도2창고")
+  const key = (w) => sq(w.name).replace(/창고$/, '');
+  const whs = state.warehouses.filter((w) => w.active !== 'N' && w.name && key(w) && t.includes(key(w))).sort((a, b) => key(b).length - key(a).length);
+  const best = whs.filter((w) => !whs.some((o) => o !== w && key(o).length > key(w).length && key(o).includes(key(w))));
+  if (best.length === 1) { out.wh = best[0].id; out.whManual = true; }
   return out;
 }
 

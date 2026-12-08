@@ -15,9 +15,17 @@ import { escapeHtml, fmtNumber } from '../utils/formatter.js';
 
 /** 창고 이름 찾기: 정확히 같거나, 이름이 포함되면 (예: '남도창고' → 남도) */
 const findWarehouse = (name) => {
-  const t = String(name || '').replace(/\s|창고/g, '');
+  // "창고"·띄어쓰기는 빼고 비교. 정확히 같은 이름이 먼저, 그다음 글자 수가 가장 가까운 이름
+  // (예: "남도"는 "남도2창고"가 아니라 "남도"로, "남도2창고"는 "남도2창고"로)
+  const norm = (v) => String(v || '').replace(/\s|창고/g, '');
+  const t = norm(name);
+  if (!t) return null;
   const list = state.warehouses.filter((w) => w.active !== 'N');
-  return list.find((w) => w.name === t) || list.find((w) => t.includes(w.name) || w.name.includes(t)) || null;
+  const exact = list.find((w) => norm(w.name) === t);
+  if (exact) return exact;
+  const near = list.filter((w) => { const n = norm(w.name); return n && (t.includes(n) || n.includes(t)); })
+    .sort((a, b) => Math.abs(norm(a.name).length - t.length) - Math.abs(norm(b.name).length - t.length));
+  return near[0] || null;
 };
 
 /** 모델코드(또는 제품ID)로 제품 찾기: 대소문자·하이픈·공백 무시, 사용 중인 제품 우선 */

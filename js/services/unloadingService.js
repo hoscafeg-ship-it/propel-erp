@@ -152,7 +152,8 @@ export function sheetDate(name) {
 
 function findWarehouse(text) {
   const t = String(text).replace(/\s/g, '');
-  return state.warehouses.find((w) => w.name && t.includes(w.name)) || null;
+  // 긴 이름 먼저 ("남도2창고"가 "남도"로 잡히지 않게)
+  return [...state.warehouses].filter((w) => w.name && t.includes(w.name)).sort((a, b) => b.name.length - a.name.length)[0] || null;
 }
 
 // 모델번호 칸을 그대로 찾았을 때만 "확정", 그 밖(앞부분 일치·추정)은 직원 확인
