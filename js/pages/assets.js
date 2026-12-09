@@ -133,10 +133,10 @@ async function openDetail(asset) {
 }
 
 export default {
-  title: '자산관리',
+  title: '리퍼·중고 자산',
   async render(el, params) {
     el.innerHTML = `
-      <div class="page-head"><div><h2>자산관리</h2><p>리퍼, 중고, 전시, 샘플처럼 한 개씩 상태를 따로 관리하는 물건입니다. 판매용 일반재고 합계에는 들어가지 않습니다.</p></div><span class="spacer"></span>
+      <div class="page-head"><div><h2>리퍼·중고 자산</h2><p>리퍼, 중고, 전시, 샘플처럼 한 개씩 상태를 따로 관리하는 물건입니다. 판매용 일반재고 합계에는 들어가지 않습니다.</p></div><span class="spacer"></span>
         <button class="btn" data-csv>엑셀 다운로드</button><button class="btn" data-labels title="지금 목록에 보이는 자산 라벨을 한 번에 인쇄">라벨 인쇄</button><button class="btn primary" data-new>자산 등록</button></div>
       <div class="kpis" data-kpis></div>
       <div class="card">

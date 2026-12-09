@@ -28,6 +28,7 @@ import repairs from '../pages/repairs.js';
 import defects from '../pages/defects.js';
 import rentals from '../pages/rentals.js';
 import unloading from '../pages/unloading.js';
+import units from '../pages/units.js';
 
 const root = document.getElementById('app');
 
@@ -48,6 +49,7 @@ defineRoute('/repairs', repairs);
 defineRoute('/defects', defects);
 defineRoute('/rentals', rentals);
 defineRoute('/unloading', unloading);
+defineRoute('/units', units);
 defineRoute('/settings', {
   title: settings.title,
   render: (el, params) => settings.render(el, params, {

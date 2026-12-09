@@ -46,10 +46,10 @@ function openForm(original) {
 }
 
 export default {
-  title: '창고관리',
+  title: '창고',
   render(el) {
     el.innerHTML = `
-      <div class="page-head"><div><h2>창고관리</h2><p>창고는 행으로 관리하므로 개수 제한 없이 추가할 수 있습니다.</p></div><span class="spacer"></span>
+      <div class="page-head"><div><h2>창고</h2><p>창고는 행으로 관리하므로 개수 제한 없이 추가할 수 있습니다.</p></div><span class="spacer"></span>
         <button class="btn primary" data-new>창고 등록</button></div>
       <div class="card" data-table></div>`;
     const draw = () => {

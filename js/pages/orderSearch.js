@@ -159,7 +159,7 @@ export function renderOrderSearch(box) {
       rows = (await searchOrders({ from, to, q: f.q, company: f.company })).map(fill).filter((o) => !f.channel || o.channel === f.channel);
       const cancelled = new Set(lines.filter((l) => l.cancelled === 'Y').map((l) => `${l.txnId}-${l.line}`));
       dupOf = new Map();
-      all.forEach((o) => { if (!o.orderNo || o.status === '주문취소' || cancelled.has(`${o.txnId}-${o.line}`)) return; dupOf.set(o.orderNo, (dupOf.get(o.orderNo) || 0) + 1); });
+      all.forEach((o) => { if (!o.orderNo || o.status === '주문취소' || cancelled.has(`${o.txnId}-${o.line}`)) return; const k = `${o.companyCode || ''}|${o.orderNo}`; dupOf.set(k, (dupOf.get(k) || 0) + 1); });
       const sel = box.querySelector('[name=channel]');
       const cur = sel.value;
       const typeNames = ROW_OUT_TYPES.filter(([c]) => c !== 'OUT_ONLINE').map(([, l]) => l);
@@ -168,7 +168,8 @@ export function renderOrderSearch(box) {
       page = 1; draw();
     } catch (e) { list.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`; }
   }
-  const dupN = (o) => (o.orderNo ? dupOf.get(o.orderNo) || 0 : 0);
+  // 같은 주문번호라도 상호가 다르면 다른 주문 (카페24 주문번호는 쇼핑몰마다 따로 매겨짐)
+  const dupN = (o) => (o.orderNo ? dupOf.get(`${o.companyCode || ''}|${o.orderNo}`) || 0 : 0);
   function draw() {
     const dupRows = rows.filter((o) => dupN(o) > 1);
     const shown = onlyDup ? dupRows : rows;

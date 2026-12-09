@@ -82,11 +82,13 @@ export async function recordOrdersOnly({ companyCode, bizDate, items, status = '
  * items = [{ productId, qty, refNo, partner, memo, order: { channel, orderNo, orderGroupNo, marketOrderNo, productName, receiver, buyer, mobile, phone, address, deliveryMemo } }]
  * order 가 없는 줄은 주문 상세를 만들지 않음
  */
-export async function postOutWithOrders({ type, warehouseId, companyCode, bizDate, partner, memo, requestId, items, allowNegative = false }) {
+export async function postOutWithOrders({ type, warehouseId, companyCode, bizDate, partner, memo, requestId, items, allowNegative = false, allowDupOrderNos = [] }) {
   const lines = buildInOutLines({ type, warehouseId, items, companyCode });
   const result = await withLock('출고', async () => {
     // 이미 출고된 주문번호면 기록하지 않음 (잠금 안에서 확인: 두 사람이 같은 파일을 동시에 처리해도 막힘)
-    const dups = await findShippedOrderNos(items.map((it) => it.order?.orderNo || it.refNo), { exceptRequestId: requestId, companyCode });
+    // allowDupOrderNos: 화면에서 사유를 적고 "예외 출고"한 주문번호 (사유는 줄 메모에 남음)
+    const allowed = new Set(allowDupOrderNos.map((n) => String(n).trim()));
+    const dups = (await findShippedOrderNos(items.map((it) => it.order?.orderNo || it.refNo), { exceptRequestId: requestId, companyCode })).filter((d) => !allowed.has(d.orderNo));
     if (dups.length) throw duplicateOrderError(dups);
     const res = await commitInLock(lines, { bizDate, partner, memo, requestId, companyCode }, { allowNegative });
     if (res.duplicate) return { ...res, orders: [] };

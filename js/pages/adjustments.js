@@ -209,10 +209,10 @@ async function renderHistory(box) {
 }
 
 export default {
-  title: '재고조정',
+  title: '재고 실사·조정',
   render(el) {
     el.innerHTML = `
-      <div class="page-head"><div><h2>재고조정</h2><p>실제로 센 수량을 입력하면 장부와 차이 나는 품목만 조정 거래로 기록합니다.</p></div></div>
+      <div class="page-head"><div><h2>재고 실사·조정</h2><p>실제로 센 수량을 입력하면 장부와 차이 나는 품목만 조정 거래로 기록합니다.</p></div></div>
       <div class="card" style="margin-bottom:12px"><div class="tabs"><button data-tab="count">실사 입력</button><button data-tab="opening">기초재고 엑셀</button><button data-tab="history">조정 이력</button></div></div>
       <div data-body></div>`;
     const body = el.querySelector('[data-body]');

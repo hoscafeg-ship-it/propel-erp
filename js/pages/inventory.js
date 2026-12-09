@@ -130,14 +130,14 @@ async function openOrderSuggest() {
 }
 
 export default {
-  title: '재고관리',
+  title: '재고 현황',
   render(el, params) {
     if (params?.get('show')) f.show = params.get('show');
     const whs = () => state.warehouses.filter((w) => w.active !== 'N');
     forecast = null;
     const base = baseWarehouse();
     el.innerHTML = `
-      <div class="page-head"><div><h2>재고관리</h2><p>제품별·창고별 현재고와 안전재고를 비교합니다. 재고 수량은 거래로만 바뀝니다.</p></div><span class="spacer"></span>
+      <div class="page-head"><div><h2>재고 현황</h2><p>제품별·창고별 현재고와 안전재고를 비교합니다. 재고 수량은 거래로만 바뀝니다.</p></div><span class="spacer"></span>
         <button class="btn primary" data-order>발주 제안</button><button class="btn" data-recalc>재고 재계산</button><button class="btn" data-csv>엑셀 다운로드</button><button class="btn" data-print>인쇄</button></div>
       <div class="card">
         <div class="tabs"><button data-view="product">제품별 보기</button><button data-view="wh">창고별 보기</button></div>

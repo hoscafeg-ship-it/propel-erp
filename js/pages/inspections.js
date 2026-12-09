@@ -43,7 +43,7 @@ function openResolve(q) {
 
 export default {
   title: '검수',
-  async render(el) {
+  async render(el, params) {
     el.innerHTML = `
       <div class="page-head"><div><h2>검수</h2><p>반품·교환으로 돌아온 불량품과 대여 반납 때 이상이 있던 장비를 확인합니다.</p></div></div>
       <div class="card">
@@ -76,6 +76,10 @@ export default {
       const q = state.inspections.find((x) => x.id === tr.querySelector('[data-open]')?.dataset.open); if (q) openResolve(q);
     });
     unsubscribe = onStateChange(() => { if (!state.inspections) loadInspections().then(draw); else draw(); });
+    // 물건 추적·라벨에서 "검수 판정"을 누르면 그 건의 판정 창을 바로 엶
+    const openId = params?.get('open');
+    const q0 = openId && state.inspections.find((x) => x.id === openId);
+    if (q0) { if (q0.status !== tab) { tab = q0.status; draw(); } openResolve(q0); }
   },
   destroy() { unsubscribe?.(); unsubscribe = null; },
 };

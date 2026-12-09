@@ -296,7 +296,7 @@ export default {
         empty: f.tab === 'open' ? '<strong>진행 중인 건이 없습니다</strong>"주문 찾아 접수" 또는 "직접 접수"로 시작하세요. 예전 리스트는 "리스트 가져오기"로 옮길 수 있습니다.' : '<strong>해당하는 건이 없습니다</strong>',
         columns: [
           { label: '', html: (r) => `<input type="checkbox" data-pick="${escapeHtml(r.id)}" ${picked.has(r.id) ? 'checked' : ''} aria-label="라벨 인쇄할 건 고르기">` },
-          { label: '접수일', html: (r) => `<span class="td-sub">${escapeHtml(r.acceptDate)}</span>${OPEN_STATUSES.includes(r.status) ? `<div class="td-sub">${rmaDays(r)}일째</div>` : ''}<button hidden data-open="${escapeHtml(r.id)}"></button>` },
+          { label: '접수일', html: (r) => `<span class="td-sub" style="white-space:nowrap">${escapeHtml(r.acceptDate)}</span>${OPEN_STATUSES.includes(r.status) ? `<div class="td-sub">${rmaDays(r)}일째</div>` : ''}<button hidden data-open="${escapeHtml(r.id)}"></button>` },
           { label: '상호', html: (r) => `<span class="chip info">${escapeHtml(codeName('COMPANY', r.companyCode))}</span>` },
           { label: '구분', html: (r) => `<span class="chip ${r.type === '교환' ? 'acc' : r.type === '반품' ? 'mute' : 'warn'}">${escapeHtml(r.type)}</span>` },
           { label: '마켓', html: (r) => `<span class="td-sub">${escapeHtml(r.channel)}</span>` },

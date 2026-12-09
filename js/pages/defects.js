@@ -46,7 +46,7 @@ function openForm(d = null, preset = {}, onDone = () => {}) {
     actions: [
       { label: '닫기' },
       ...(d ? [{ label: 'PDF로 저장', onClick: async () => { await printOrderSheet(cur || d); toast('인쇄 창에서 대상을 "PDF로 저장"으로 고르세요.', 'info'); return false; } }] : []),
-      ...(d && d.status === '도착' && d.productId ? [{ label: '입고 화면으로', onClick: () => { state.draft = { tab: 'in', type: 'IN_PO', items: [{ productId: d.productId, qty: d.qty }], from: `발주 ${d.id}`, memo: `발주 ${d.id} 도착분` }; location.hash = '#/transactions'; } }] : []),
+      ...(d && d.status === '도착' && d.productId ? [{ label: '입고 화면으로', onClick: () => { state.draft = { tab: 'in', type: 'IN_PO', items: [{ productId: d.productId, qty: d.qty }], from: `발주 ${d.id}`, memo: `발주 ${d.id} 도착분` }; location.hash = '#/transactions?tab=in'; } }] : []),
       ...(d ? [] : [{ label: '저장하고 계속 입력', onClick: async ({ body }) => { await submit(body, false); body.querySelector('[name=itemName]').value = ''; body.querySelector('[name=itemCode]').value = ''; body.querySelector('[name=qty]').value = '1'; body.querySelector('[name=defect]').value = ''; toast('등록했습니다. 다음 줄을 입력하세요.', 'success'); return false; } }]),
       { label: d ? '저장' : '등록', variant: 'primary', submit: true, onClick: ({ body }) => submit(body, true) },
     ],
@@ -181,12 +181,12 @@ function printStatus(rows, desc) {
 
 let unsubscribe = null;
 export default {
-  title: '발주',
+  title: '해외 발주',
   async render(el, params) {
     let tab = '진행'; let page = 1; let st = ''; let kind = ''; let sup = ''; let q = '';
     const picked = new Set();
     el.innerHTML = `
-      <div class="page-head"><div><h2>발주</h2><p>해외 공급사에 요청한 제품·부품을 도착·처리까지 관리합니다. 발주 사유는 불량(초기불량·반품수리·교환) / 일반 / 기타로 나눕니다. 발주필요 → 발주함 → 선적 → 도착 → 종결. 수리 화면에서 "새로 발주"한 부품도 함께 보입니다.</p></div>
+      <div class="page-head"><div><h2>해외 발주</h2><p>해외 공급사에 요청한 제품·부품을 도착·처리까지 관리합니다. 발주 사유는 불량(초기불량·반품수리·교환) / 일반 / 기타로 나눕니다. 발주필요 → 발주함 → 선적 → 도착 → 종결. 수리 화면에서 "새로 발주"한 부품도 함께 보입니다.</p></div>
         <span class="spacer"></span><button class="btn primary" data-new>＋ 발주 등록</button><button class="btn" data-xls>엑셀</button><button class="btn" data-pdf title="인쇄 창에서 'PDF로 저장'을 고르세요">현황표 PDF</button></div>
       <div class="kpis" data-kpis></div>
       <div class="card">

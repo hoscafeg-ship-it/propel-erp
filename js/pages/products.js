@@ -251,13 +251,13 @@ function exportCsv() {
 }
 
 export default {
-  title: '제품관리',
+  title: '제품',
   render(el, params) {
     if (params.has('q')) { filters = { ...filters, q: params.get('q'), active: '' }; page = 1; }
     if (params.has('stock')) { filters = { ...filters, stock: params.get('stock'), active: 'Y' }; page = 1; }
     const base = baseWarehouse();
     el.innerHTML = `
-      <div class="page-head"><div><h2>제품관리</h2><p>제품 기본정보와 안전재고를 관리합니다. 제품은 삭제하지 않고 사용 중지합니다.</p></div>
+      <div class="page-head"><div><h2>제품</h2><p>제품 기본정보와 안전재고를 관리합니다. 제품은 삭제하지 않고 사용 중지합니다.</p></div>
         <span class="spacer"></span>
         <button class="btn" data-act="bulk">엑셀 일괄 수정</button>
         <button class="btn" data-act="csv">엑셀 다운로드</button>

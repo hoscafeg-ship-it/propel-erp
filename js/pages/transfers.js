@@ -62,11 +62,11 @@ function parseTransferText(text) {
 }
 
 export default {
-  title: '재고이동',
+  title: '창고 이동',
   render(el) {
     const others = state.warehouses.filter((w) => w.active !== 'N' && w.isBase !== 'Y');
     el.innerHTML = `
-      <div class="page-head"><div><h2>재고이동</h2><p>출발 창고는 줄고 도착 창고는 늘어나는 한 거래로 기록됩니다.</p></div></div>
+      <div class="page-head"><div><h2>창고 이동</h2><p>출발 창고는 줄고 도착 창고는 늘어나는 한 거래로 기록됩니다.</p></div></div>
       <div class="card">
         <div class="card-body">
           <div class="form-row">

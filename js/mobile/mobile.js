@@ -37,12 +37,14 @@ function findByCode(code) {
     || state.products.find((p) => p.groupId && compact(p.groupId) === k)
     || resolve(c).product || null;
 }
-/** 자산번호 (A000001) — 바코드 글자 또는 QR 주소(…#/assets?open=A000001)에서 꺼냄 */
+/** 라벨 번호 — 바코드 글자 또는 QR 주소(…#/units?id=R000001, 예전 …#/assets?open=A000001)에서 꺼냄
+ *  R 반품·교환 · Q 검수 · S 수리 · A 자산 · L 대여 · 대여 장비 품목코드(QR 주소로 찍었을 때) */
 function assetIdOf(text) {
   const t = String(text || '').trim();
-  const m = t.match(/[?&]open=([A-Za-z]\d{3,})/) || t.match(/^([AaRrSs]\d{6})$/);
-  return m ? m[1].toUpperCase() : '';
+  const m = t.match(/#\/(?:units|assets)\?(?:id|open)=([A-Za-z0-9-]+)/) || t.match(/^([AaRrSsQqLl]\d{6})$/);
+  return m ? decodeURIComponent(m[1]).toUpperCase() : '';
 }
+const LABEL_KIND = { A: '자산', R: '반품·교환', S: '수리', Q: '검수', L: '대여' };
 /** 글자로 제품 찾기 (모델코드 앞부분 > 포함 > 이름) */
 function searchProducts(text, limit = 30) {
   const q = String(text || '').trim().toLowerCase();
@@ -140,40 +142,10 @@ export function renderMobile(root, { onPc, onSignOut }) {
   }
   // ---------- 자산 현황 (자산 라벨의 QR·바코드) ----------
   /** 라벨 번호 열기: A=자산, R=반품·교환(검수 라벨), S=수리 */
+  // 라벨을 찍으면 물건 카드: 지금 단계 · 이력 · 다음 할 일 (처리는 PC 화면으로 넘어가서)
   async function openLabel(id) {
-    if (id[0] === 'A') return openAsset(id);
-    const row = (k, v) => (v ? `<div class="m-row"><span>${k}</span><b>${escapeHtml(String(v))}</b></div>` : '');
-    try {
-      if (id[0] === 'R') {
-        const r = (await loadRma()).find((x) => x.id === id);
-        if (!r) { toast(`접수번호 ${id}을(를) 찾지 못했습니다.`, 'error'); return; }
-        const p = state.products.find((x) => x.id === r.productId);
-        openModal({
-          title: `${r.type} ${r.id}`,
-          body: `<div class="m-row"><b class="m-model">${escapeHtml(p?.groupId || '')}</b><span class="chip info">${escapeHtml(r.status || '')}</span></div>
-            <div class="m-name" style="margin:4px 0 10px">${escapeHtml(r.productName || p?.name || '')}</div>
-            <div class="m-whlist">${row('접수일', r.acceptDate)}${row('상호', codeName('COMPANY', r.companyCode))}${row('수량', r.qty)}${row('고객', [r.receiver, r.mobile].filter(Boolean).join(' · '))}${row('주문번호', r.orderNo)}
-            ${row('사유', codeName('RETURN_REASON', r.reasonCode))}${row('상세사유', r.reason)}${row('시리얼(S/N)', r.serialNo)}${row('입고', r.arrivedDate ? `${r.arrivedDate} · ${whName(r.receivedWarehouseId)} · ${r.condition || ''}` : '')}${row('검수', r.inspectionId)}${row('처리진행', r.progress)}</div>
-            <p class="td-sub">처리(입고·검수·교환 발송)는 PC 화면의 반품/교환에서 합니다.</p>`,
-          actions: [{ label: '닫기' }],
-        });
-        return;
-      }
-      if (id[0] === 'S') {
-        const r = (await loadRepairs()).find((x) => x.id === id);
-        if (!r) { toast(`수리번호 ${id}을(를) 찾지 못했습니다.`, 'error'); return; }
-        const p = state.products.find((x) => x.id === r.productId);
-        const parts = (state.repairParts || []).filter((x) => x.repairId === r.id);
-        openModal({
-          title: `수리 ${r.id}`,
-          body: `<div class="m-row"><b class="m-model">${escapeHtml(p?.groupId || r.itemCode || '')}</b><span class="chip info">${escapeHtml(stageOf(r, parts).label)}</span></div>
-            <div class="m-name" style="margin:4px 0 10px">${escapeHtml(p?.name || '')}</div>
-            <div class="m-whlist">${row('접수', r.acceptDate)}${row('들어온 곳', `${r.sourceType} ${r.sourceId}`)}${row('창고', whName(r.warehouseId))}${row('증상', r.symptom)}${row('진단', r.diagnosis)}
-            ${parts.map((x) => row(`부품 · ${x.name}`, `${x.qty}개 · ${x.state}${x.eta ? ` · 예정 ${x.eta}` : ''}`)).join('')}${row('수리 내용', r.content)}</div>`,
-          actions: [{ label: '닫기' }],
-        });
-      }
-    } catch (err) { toast(err.message, 'error'); }
+    const { openUnit } = await import('../components/unitView.js');
+    await openUnit(id, { mobile: true, onPc: (href) => { onPc(); location.hash = href; } });
   }
 
   async function openAsset(id) {
@@ -205,14 +177,14 @@ export function renderMobile(root, { onPc, onSignOut }) {
 
   function drawLookup() {
     main.innerHTML = `<div class="m-pad">
-      <div class="m-search"><input class="input" type="search" data-q placeholder="모델코드·제품명·바코드·자산번호" value="${escapeHtml(lookupText)}"><button type="button" class="btn primary" data-scan>📷 스캔</button></div>
+      <div class="m-search"><input class="input" type="search" data-q placeholder="모델코드·제품명·바코드·라벨번호" value="${escapeHtml(lookupText)}"><button type="button" class="btn primary" data-scan>📷 스캔</button></div>
       <div data-res></div></div>`;
     const res = main.querySelector('[data-res]');
     const draw = () => {
       const map = stockByProduct();
       const list = searchProducts(lookupText);
       const aid = assetIdOf(lookupText);
-      res.innerHTML = aid ? `<button type="button" class="m-card" data-asset="${escapeHtml(aid)}"><div class="m-row"><b class="m-model">${{ A: '자산', R: '반품·교환', S: '수리' }[aid[0]]} ${escapeHtml(aid)}</b><span class="chip info">현황 보기</span></div></button>`
+      res.innerHTML = aid ? `<button type="button" class="m-card" data-asset="${escapeHtml(aid)}"><div class="m-row"><b class="m-model">${LABEL_KIND[aid[0]] || '라벨'} ${escapeHtml(aid)}</b><span class="chip info">현황 보기</span></div></button>`
         : lookupText.trim()
         ? (list.length ? list.map((p) => productCard(p, map)).join('') : '<div class="m-empty">맞는 제품이 없습니다.</div>')
         : `<div class="m-empty">제품을 검색하거나 <b>📷 스캔</b>으로 바코드를 찍으세요.<br><small>창고 ${whs().length}곳 · 제품 ${fmtNumber(state.products.length)}개</small></div>`;
@@ -225,9 +197,9 @@ export function renderMobile(root, { onPc, onSignOut }) {
       title: '재고 조회 스캔',
       onCode: (code) => {
         const aid = assetIdOf(code);
-        if (aid) { setTimeout(() => openLabel(aid), 50); return `${{ A: '자산', R: '반품·교환', S: '수리' }[aid[0]]} ${aid}`; }
+        if (aid) { setTimeout(() => openLabel(aid), 50); return `${LABEL_KIND[aid[0]] || '라벨'} ${aid}`; }
         const p = findByCode(code);
-        if (!p) { toast(`찾지 못했습니다: ${code}`, 'error'); return { ok: false, text: `못 찾음: ${code}` }; }
+        if (!p) { setTimeout(() => openLabel(code), 50); return `라벨 찾는 중: ${code}`; }
         lookupText = p.groupId || code; main.querySelector('[data-q]').value = lookupText; draw(); setTimeout(() => openProduct(p), 50);
         return p.groupId;
       },

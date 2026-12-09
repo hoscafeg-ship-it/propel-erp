@@ -20,28 +20,39 @@ const ICONS = {
   rentals: I('<rect x="3" y="7" width="18" height="12" rx="2"/><path d="M8 7V5h8v2M3 12h18M12 12v3"/>'),
   reports: I('<path d="M4 4v16h16"/><path d="M8 15l3-4 3 2 5-6"/>'),
   settings: I('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
+  units: I('<path d="M4 5v14M7 5v14M10 5v14M14 5v14M16 5v14M20 5v14"/>'),
 };
 
+// 메뉴는 "하루 일하는 순서"대로: 출고 → 입고 → 재고 → 사후 처리(반품·검수·수리·대여) → 기준정보 → 관리
+// 자주 쓰는 입출고 탭은 메뉴에서 바로 들어가도록 링크를 나눔 (#/transactions?tab=…)
 export const MENU = [
-  { group: '현황' },
-  { path: '/dashboard', label: '대시보드', icon: 'dashboard' },
-  { group: '기준정보' },
-  { path: '/products', label: '제품관리', icon: 'products' },
-  { path: '/dictionary', label: '제품사전', icon: 'dictionary' },
-  { path: '/warehouses', label: '창고관리', icon: 'warehouses' },
-  { group: '재고 업무' },
-  { path: '/inventory', label: '재고관리', icon: 'inventory' },
-  { path: '/transactions', label: '입출고관리', icon: 'transactions' },
-  { path: '/transfers', label: '재고이동', icon: 'transfers' },
+  { path: '/dashboard', label: '오늘 할 일', icon: 'dashboard' },
+  { group: '출고' },
+  { path: '/transactions', tab: 'orders', label: '주문 파일 출고', icon: 'transactions' },
+  { path: '/transactions', tab: 'out', label: '직접 출고', icon: 'transactions' },
+  { path: '/transactions', tab: 'detail', label: '주문 조회 · 반품 접수', icon: 'inspections' },
+  { group: '입고' },
+  { path: '/transactions', tab: 'in', label: '직접 입고', icon: 'unloading' },
+  { path: '/transactions', tab: 'bulkin', label: '파일 입고', icon: 'unloading' },
   { path: '/unloading', label: '하역일정', icon: 'unloading' },
+  { path: '/defects', label: '해외 발주', icon: 'defects' },
+  { group: '재고' },
+  { path: '/inventory', label: '재고 현황', icon: 'inventory' },
+  { path: '/transactions', tab: 'history', label: '입출고 내역', icon: 'reports' },
+  { path: '/transfers', label: '창고 이동', icon: 'transfers' },
+  { path: '/adjustments', label: '재고 실사·조정', icon: 'adjustments' },
+  { group: '사후 처리' },
+  { path: '/units', label: '물건 추적 (라벨)', icon: 'units' },
   { path: '/returns', label: '반품/교환', icon: 'returns' },
   { path: '/inspections', label: '검수', icon: 'inspections' },
   { path: '/repairs', label: '수리', icon: 'repairs' },
-  { path: '/defects', label: '발주', icon: 'defects' },
   { path: '/rentals', label: '대여', icon: 'rentals' },
-  { path: '/adjustments', label: '재고조정', icon: 'adjustments' },
-  { path: '/assets', label: '자산관리', icon: 'assets' },
-  { group: '분석·관리' },
+  { path: '/assets', label: '리퍼·중고 자산', icon: 'assets' },
+  { group: '기준정보' },
+  { path: '/products', label: '제품', icon: 'products' },
+  { path: '/dictionary', label: '제품사전 (상품명 연결)', icon: 'dictionary' },
+  { path: '/warehouses', label: '창고', icon: 'warehouses' },
+  { group: '관리' },
   { path: '/reports', label: '통계 및 리포트', icon: 'reports' },
   { path: '/settings', label: '시스템 설정', icon: 'settings' },
 ];
@@ -52,12 +63,14 @@ export function renderSidebar(el) {
     <nav aria-label="주 메뉴">
       ${MENU.map((m) => (m.group
     ? `<div class="nav-group">${m.group}</div>`
-    : `<a class="nav-item" href="#${m.path}" data-path="${m.path}">${ICONS[m.icon]}<span>${m.label}</span>${m.soon ? `<span class="soon">${m.soon}</span>` : ''}</a>`)).join('')}
-    </nav>
-    <div class="sidebar-foot">${APP.name} ERP</div>`;
+    : `<a class="nav-item" href="#${m.path}${m.tab ? `?tab=${m.tab}` : ''}" data-path="${m.path}" data-tab="${m.tab || ''}">${ICONS[m.icon]}<span>${m.label}</span>${m.soon ? `<span class="soon">${m.soon}</span>` : ''}</a>`)).join('')}
+    </nav>`;
   el.addEventListener('click', (e) => { if (e.target.closest('.nav-item')) document.body.classList.remove('nav-open'); });
 }
 
-export function setActiveMenu(el, path) {
-  el.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.path === path));
+/** 지금 화면(경로 + 탭)에 맞는 메뉴를 표시. 탭이 주소에 없으면 그 화면의 첫 메뉴 */
+export function setActiveMenu(el, path, tab = new URLSearchParams(location.hash.split('?')[1] || '').get('tab') || '') {
+  const items = [...el.querySelectorAll('.nav-item')];
+  const hit = items.find((a) => a.dataset.path === path && a.dataset.tab === tab) || items.find((a) => a.dataset.path === path);
+  items.forEach((a) => a.classList.toggle('active', a === hit));
 }

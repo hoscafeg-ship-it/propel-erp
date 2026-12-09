@@ -18,10 +18,21 @@ import { quickCreateProducts, updateProduct } from '../services/productService.j
 import { inferProduct } from '../utils/productInference.js';
 import { codeName } from '../services/dbService.js';
 import { uuid } from '../utils/idGenerator.js';
+import { setActiveMenu } from '../components/sidebar.js';
+import { setHeaderTitle } from '../components/header.js';
 import { toCsv, downloadText } from '../utils/exporter.js';
 
-const TABS = [['detail', '주문 상세'], ['history', '거래 내역'], ['out', '출고'], ['in', '입고'], ['orders', '일괄 출고'], ['bulkin', '일괄 입고']];
-let current = 'out';
+// 자주 쓰는 순서: 매일 하는 주문 파일 출고가 맨 앞
+const TABS = [['orders', '주문 파일 출고'], ['out', '직접 출고'], ['in', '직접 입고'], ['bulkin', '파일 입고'], ['detail', '주문 조회 · 반품 접수'], ['history', '입출고 내역']];
+const TAB_INFO = {
+  orders: ['주문 파일 출고', '카페24 주문 파일을 올리면 제품을 찾고, 이미 출고된 주문은 걸러서 한 번에 출고합니다.'],
+  out: ['직접 출고', '바코드 스캔이나 모델코드로 품목을 넣고 출고합니다. 소매·수리·교환 등 주문 파일 없는 출고용입니다.'],
+  in: ['직접 입고', '바코드 스캔이나 모델코드로 품목을 넣고 입고합니다.'],
+  bulkin: ['파일 입고', '입고 명세(엑셀·CSV)나 "모델코드 수량" 목록을 붙여 넣어 한 번에 입고합니다.'],
+  detail: ['주문 조회 · 반품 접수', '받는 사람 이름·연락처·주소·주문번호로 출고한 주문을 찾고, 반품·교환을 접수합니다.'],
+  history: ['입출고 내역', '날짜·제품별로 무엇이 들어오고 나갔는지 보고, 잘못 처리한 거래를 취소합니다.'],
+};
+let current = 'orders';
 
 // ---------- 거래 상세 · 취소 (다른 화면에서도 사용) ----------
 /** 창고 이동: 품목마다 한 줄 — 출발 창고(이동 후 재고) → 도착 창고(이동 후 재고) */
@@ -524,6 +535,7 @@ function renderBulk(box, isIn) {
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
           <label class="btn primary" style="cursor:pointer">${isIn ? '입고 파일' : '주문 파일'} 올리기 (엑셀·CSV${isIn ? '' : ', 여러 개 가능'})<input type="file" accept=".xlsx,.xls,.csv,.txt" data-file ${isIn ? '' : 'multiple'} hidden></label>
+          <span class="td-sub" style="align-self:center">또는 파일을 이 상자 위로 끌어다 놓으세요</span>
           ${state.demo ? '<button class="btn" data-sample>예시 넣기</button>' : ''}
         </div>
         <div data-mapping></div>
@@ -586,9 +598,9 @@ function renderBulk(box, isIn) {
     const st = r.productId ? (stock.get(key) || 0) : 0;
     const lacking = !isIn && r.include && r.productId && st < need.get(key);
     return `<tr data-i="${i}" class="${r.include ? '' : 'inactive'}">
-        <td data-label="포함" class="m-inc"><input type="checkbox" data-f="include" ${r.include ? 'checked' : ''} ${/^(이미|파일 안 중복)/.test(r.dup || '') ? 'disabled title="이미 출고·대여됐거나 파일 안에서 겹치는 주문번호라 출고할 수 없습니다"' : ''} aria-label="포함"></td>
+        <td data-label="포함" class="m-inc"><input type="checkbox" data-f="include" ${r.include ? 'checked' : ''} ${r.dupKind ? 'disabled title="이미 출고·대여됐거나 파일 안에서 겹치는 주문번호입니다. 그래도 내보내야 하면 예외 출고를 누르세요"' : ''} aria-label="포함"></td>
         ${multiCo() ? `<td data-label="상호" class="m-co">${r.company ? `<span class="chip info">${escapeHtml(codeName('COMPANY', r.company))}</span>` : '<span class="chip danger">없음</span>'}</td>` : ''}
-        <td class="raw-name m-raw" ${r.orderNo ? `title="주문번호 ${escapeHtml(r.orderNo)}"` : ''}>${escapeHtml(r.raw)}${r.codes && r.codes.some(Boolean) ? `<div class="td-sub">자체코드 ${escapeHtml(r.codes.filter(Boolean).join(' / '))}</div>` : ''}${r.dup ? `<div><span class="chip mute">${escapeHtml(r.dup)}</span></div>` : ''}</td>
+        <td class="raw-name m-raw" ${r.orderNo ? `title="주문번호 ${escapeHtml(r.orderNo)}"` : ''}>${escapeHtml(r.raw)}${r.codes && r.codes.some(Boolean) ? `<div class="td-sub">자체코드 ${escapeHtml(r.codes.filter(Boolean).join(' / '))}</div>` : ''}${r.dup ? `<div class="dup-line"><span class="chip ${r.dupKind ? 'danger' : 'mute'}">${escapeHtml(r.dup)}</span>${r.dupTxn ? `<a href="#" data-txn="${escapeHtml(r.dupTxn)}" title="이미 출고한 거래 보기 (상호·날짜·제품 확인)">${escapeHtml(r.dupTxn)} 보기</a>` : ''}${!isIn && (r.dupKind === 'shipped' || r.dupKind === 'file') ? `<button type="button" class="btn xs" data-override="${i}" title="재발송·분할 출고처럼 정말 한 번 더 내보내야 할 때: 사유를 남기고 출고">예외 출고</button>` : ''}</div>` : ''}${r.override ? `<div><span class="chip warn" title="중복이지만 사유를 남기고 출고">예외 출고: ${escapeHtml(r.override)}</span></div>` : ''}</td>
         <td data-label="찾은 방법" class="m-how">${r.rental ? `<span class="chip ok">대여 ${escapeHtml(r.rental.code)}</span><div class="td-sub">${escapeHtml(r.rental.id)} · 출고 안 함</div>` : `<span class="match ${r.productId ? (METHOD_CLASS[r.method] || 'm-guess') : 'm-none'}">${escapeHtml(r.method)}</span>`}${!r.rental && !isIn && looksRental(r.raw) ? '<div><span class="chip warn">대여?</span></div>' : ''}${r.candidates ? `<div class="td-sub">후보: ${escapeHtml(r.candidates.join(', '))}</div>` : ''}${!r.productId && r.suggestModel ? `<div class="td-sub">새 모델 후보 ${escapeHtml(r.suggestModel)}</div>` : ''}</td>
         <td class="prod-cell m-prod" data-label="제품"><input class="input" list="bulk-products" data-f="product" value="${escapeHtml(p ? (p.groupId || p.id) : '')}" placeholder="모델코드 입력"><div class="td-sub">${escapeHtml(p ? p.name.slice(0, 40) : '')}</div><div class="row-btns">${!r.productId ? `<button type="button" class="btn xs" data-newp="${i}" title="새 제품으로 등록하거나 기존 제품에 연결">＋ 등록</button>` : ''}${r.productId ? `<button type="button" class="btn xs" data-fix="${i}" title="연결 바꾸기·제품 정보 고치기·등록 취소">✎ 수정</button>` : ''}${!isIn && !r.rental && (!r.productId || looksRental(r.raw)) ? `<button type="button" class="btn xs" data-rentrow="${i}" title="대여 주문이면 대여 장비를 골라 대여로 등록 (재고 출고 안 함)">대여</button>` : ''}</div></td>
         <td data-label="창고" class="m-wh"><select class="input wh-sel" data-f="wh" aria-label="창고">${state.warehouses.filter((w) => w.active !== 'N').map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === r.wh ? 'selected' : ''}>${escapeHtml(w.name)}</option>`).join('')}</select>${isIn ? '' : `<select class="input wh-sel" data-f="otype" aria-label="출고 유형" title="이 줄의 출고 유형" style="margin-top:4px">${ROW_OUT_TYPES.map(([c, l]) => `<option value="${c}" ${c === (r.otype || get('type').value) ? 'selected' : ''}>${l}</option>`).join('')}</select>${!r.productId && (r.otype || get('type').value) === 'OUT_REPAIR' ? '<div class="td-sub" style="margin-top:2px">제품 없이 기록<br>(재고 변동 없음)</div>' : ''}`}</td>
@@ -612,6 +624,46 @@ function renderBulk(box, isIn) {
       ${shown.map((i) => rowHtml(rows[i], i)).join('') || '<tr><td colspan="10" class="td-sub">확인할 줄이 없습니다.</td></tr>'}
       </tbody></table></div>${pager}
       <div class="actions-bar"><span class="td-sub">${isIn ? '같은 거래로 한 번에 입고합니다.' : '상호별로 거래를 따로 기록하고, 줄마다 받는 사람·주소·연락처·주문경로를 주문 상세에 저장합니다 (반품·교환 검색용).'} "추정"으로 찾은 줄은 꼭 확인하세요.</span><span class="spacer"></span><button class="btn" data-learnonly title="재고·거래는 그대로 두고, 연결한 상품명만 제품사전에 저장">${isIn ? '입고' : '출고'} 없이 사전에만 저장</button><button class="btn primary" data-post ${inc ? '' : 'disabled'}>${inc}줄 ${isIn ? '입고' : '출고'} 처리</button></div>`;
+  }
+
+  /** 처리 결과: 거래별 링크 + 처리하지 않은 줄(중복·제외) 목록. 다음 파일을 올리기 전까지 남아 있음 */
+  function doneHtml({ doneTxns, repairN, orderCount, learned, skipped }) {
+    const label = isIn ? '입고' : '출고';
+    const totalQty = doneTxns.reduce((a, t) => a + t.qty, 0);
+    const why = (r) => (r.dupKind ? r.dup : !r.productId ? '제품 못 찾음' : '포함 해제');
+    return `<div class="done-card">
+      <div class="done-head"><strong>${label} 완료</strong> <span>${fmtNumber(doneTxns.reduce((a, t) => a + t.n, 0) + repairN)}줄 · ${fmtNumber(totalQty)}개${orderCount ? ` · 주문 상세 ${fmtNumber(orderCount)}건 저장` : ''}${learned ? ` · 사전에 ${fmtNumber(learned)}건 기억` : ''}</span></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>거래</th><th>상호</th><th>창고</th><th>유형</th><th class="r">줄</th><th class="r">수량</th></tr></thead><tbody>
+        ${doneTxns.map((t) => `<tr><td><a href="#" data-txn="${escapeHtml(t.txnId)}">${escapeHtml(t.txnId)}</a></td><td>${t.co ? escapeHtml(codeName('COMPANY', t.co)) : '–'}</td><td>${escapeHtml(warehouseLabel(t.wh))}</td><td>${escapeHtml(codeName('TXN_TYPE', t.ty))}</td><td class="r num">${fmtNumber(t.n)}</td><td class="r num">${fmtNumber(t.qty)}</td></tr>`).join('')}
+        ${repairN ? `<tr><td colspan="4">수리 출고 (재고 변동 없음, 주문 상세에만 기록)</td><td class="r num">${fmtNumber(repairN)}</td><td></td></tr>` : ''}
+      </tbody></table></div>
+      ${skipped.length ? `<details class="done-skip"><summary>${label}하지 않은 줄 ${fmtNumber(skipped.length)}개 (중복 ${fmtNumber(skipped.filter((r) => r.dupKind).length)} · 그 밖 ${fmtNumber(skipped.filter((r) => !r.dupKind).length)})</summary>
+        <div class="table-wrap"><table class="data"><thead><tr><th>입력한 내용</th><th>주문번호</th><th>이유</th></tr></thead><tbody>
+        ${skipped.slice(0, 300).map((r) => `<tr><td>${escapeHtml(r.raw.slice(0, 60))}</td><td class="td-sub">${escapeHtml(r.orderNo || '')}</td><td>${escapeHtml(why(r))}${r.dupTxn ? ` <a href="#" data-txn="${escapeHtml(r.dupTxn)}">${escapeHtml(r.dupTxn)}</a>` : ''}</td></tr>`).join('')}
+        </tbody></table></div></details>` : ''}
+      <div class="actions-bar">${isIn ? '' : '<a class="btn" href="#/transactions?tab=detail">주문 조회에서 보기</a>'}<a class="btn" href="#/transactions?tab=history">입출고 내역</a><span class="spacer"></span><button class="btn primary" data-newbatch>다음 파일 올리기</button></div>
+    </div>`;
+  }
+
+  /** 중복으로 막힌 줄을 사유와 함께 출고 대상에 넣음 (사유는 거래 메모에 남음) */
+  function openOverride(i) {
+    const r = rows[i];
+    openModal({
+      title: '예외 출고',
+      body: `<p style="margin-top:0">주문번호 <strong>${escapeHtml(r.orderNo)}</strong>은(는) ${r.dupKind === 'file' ? '이번 파일 안에 한 번 더 나옵니다' : `이미 출고된 기록이 있습니다${r.dupTxn ? ` (${escapeHtml(r.dupTxn)})` : ''}`}.</p>
+        <p class="td-sub">재발송·분할 출고처럼 정말 한 번 더 내보내야 할 때만 쓰세요. 불량 교환 재발송은 반품/교환의 "교환품 발송"이 더 정확합니다.</p>
+        <label class="field"><span>사유 *</span><input class="input" name="reason" maxlength="80" placeholder="예) 분할 배송 2차분, 누락분 재발송" autofocus></label>`,
+      actions: [{ label: '취소' }, {
+        label: '사유 남기고 포함', variant: 'primary', submit: true,
+        onClick: ({ body, setError }) => {
+          const reason = body.querySelector('[name=reason]').value.trim();
+          if (!reason) { setError('사유를 적어 주세요.'); return false; }
+          Object.assign(r, { override: reason, dup: '', dupKind: '', include: true });
+          draw();
+          return true;
+        },
+      }],
+    });
   }
 
   /** 줄 몇 개만 바뀌었을 때: 그 줄들(같은 제품 줄 포함)과 요약만 다시 그림 */
@@ -659,18 +711,18 @@ function renderBulk(box, isIn) {
       const row = { ...o, qty: Math.max(1, o.qty || 1), orderNo: o.orderNo || '', person: o.person || '', phone: o.phone || '', address: o.address || '', include: true, dup: '', wh: get('wh').value, whManual: false, ...resolveRow(o) };
       if (!isIn && row.note) Object.assign(row, fromNote(row.note));
       const rentedHit = !isIn && row.orderNo ? rented.get(String(row.orderNo)) : null;
-      if (rentedHit && (!companyOf(row) || !rentedHit.co || rentedHit.co === companyOf(row))) { row.dup = `이미 대여 등록 ${rentedHit.id}`; row.include = false; }
+      if (rentedHit && (!companyOf(row) || !rentedHit.co || rentedHit.co === companyOf(row))) { row.dup = `이미 대여 등록 ${rentedHit.id}`; row.dupKind = 'rented'; row.include = false; }
       else if (!isIn && row.orderNo && shippedHits(row).length && !(row.productId && shippedHits(row).some((h) => h.pid === row.productId))) {
         // 같은 상호의 같은 주문번호가 다른 제품으로 이미 출고됨 (그 사이 연결을 바꾼 경우 등): 카페24 품목별 주문번호는 줄마다 고유하므로 중복으로 봄
-        row.dup = `이미 출고 (다른 제품으로) ${shippedHits(row)[0].txnId}`; row.include = false;
+        row.dup = '이미 출고 (다른 제품으로)'; row.dupTxn = shippedHits(row)[0].txnId; row.dupKind = 'shipped'; row.include = false;
       } else if (!isIn && row.orderNo && row.productId) {
         const hit = shippedHits(row).find((h) => h.pid === row.productId);
-        if (hit) { row.dup = `이미 출고 ${hit.txnId}`; row.include = false; }
+        if (hit) { row.dup = '이미 출고'; row.dupTxn = hit.txnId; row.dupKind = 'shipped'; row.include = false; }
       }
       // 이번에 올린 파일 안에서 같은 주문번호가 또 나오면 (제품이 달라도) 두 번째부터 중복
       if (!isIn && row.orderNo && !row.dup) {
         const seenKey = `${companyOf(row)}|${row.orderNo}`;
-        if (seen.has(seenKey)) { row.dup = '파일 안 중복 (같은 주문번호)'; row.include = false; }
+        if (seen.has(seenKey)) { row.dup = '파일 안 중복 (같은 주문번호)'; row.dupKind = 'file'; row.include = false; }
         seen.add(seenKey);
       }
       out.push(row);
@@ -1036,7 +1088,22 @@ function renderBulk(box, isIn) {
   box.querySelector('[data-file]').addEventListener('change', async (e) => {
     const picked = [...e.target.files];
     e.target.value = '';
+    loadFiles(picked);
+  });
+  // 파일을 화면 위로 끌어다 놓아도 올라감
+  const dropZone = box.querySelector('.card');
+  dropZone.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); dropZone.classList.add('dropping'); } });
+  dropZone.addEventListener('dragleave', (e) => { if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('dropping'); });
+  dropZone.addEventListener('drop', (e) => {
+    dropZone.classList.remove('dropping');
+    const picked = [...(e.dataTransfer?.files || [])];
     if (!picked.length) return;
+    e.preventDefault();
+    loadFiles(isIn ? picked.slice(0, 1) : picked);
+  });
+  async function loadFiles(picked) {
+    if (!picked.length) return;
+    result.innerHTML = '';
     try {
       const read = [];
       for (const file of picked) read.push({ file, ...(await readTableFile(file)) });
@@ -1055,7 +1122,7 @@ function renderBulk(box, isIn) {
       files = [];
       showMapping(read[0].rows, read[0].file.name);
     } catch (err) { toast(err.message, 'error'); }
-  });
+  }
   // 위쪽 창고는 기본값: 줄에서 따로 바꾸지 않은 줄만 따라감
   get('wh').addEventListener('change', () => { rows.forEach((r) => { if (!r.whManual) r.wh = get('wh').value; }); if (rows.length) draw(); });
   get('type').addEventListener('change', () => { if (rows.length) draw(); }); // 줄마다 따로 고르지 않은 줄은 위 출고 유형을 따름
@@ -1081,6 +1148,11 @@ function renderBulk(box, isIn) {
     refresh(touched);
   });
   result.addEventListener('click', async (e) => {
+    const tx = e.target.closest('[data-txn]');
+    if (tx) { e.preventDefault(); openTxnDetail(tx.dataset.txn); return; }
+    const ov = e.target.closest('[data-override]');
+    if (ov) { openOverride(Number(ov.dataset.override)); return; }
+    if (e.target.closest('[data-newbatch]')) { result.innerHTML = ''; box.scrollIntoView?.({ block: 'start' }); return; }
     if (e.target.closest('[data-learnonly]')) {
       const learn = rows.filter((r) => r.learn && r.productId).map((r) => ({ rawName: r.raw, modelCode: state.products.find((p) => p.id === r.productId)?.groupId })).filter((x) => x.modelCode);
       if (!learn.length) { toast('사전에 저장할 줄이 없습니다. "사전 기억"이 체크된, 제품이 연결된 줄만 저장됩니다.', 'error'); return; }
@@ -1096,7 +1168,7 @@ function renderBulk(box, isIn) {
     if (e.target.closest('[data-dropbad]')) { rows.forEach((r) => { if (!r.productId) r.include = false; }); draw(); return; }
     const pg = e.target.closest('[data-pg]'); if (pg) { pageNo = Number(pg.dataset.pg); draw(); result.scrollIntoView?.({ block: 'start' }); return; }
     const allInc = e.target.closest('[data-allinc]');
-    if (allInc) { const on = allInc.checked; visibleIdx().forEach((i) => { if (!/^(이미|파일 안 중복)/.test(rows[i].dup || '')) rows[i].include = on; }); draw(); return; }
+    if (allInc) { const on = allInc.checked; visibleIdx().forEach((i) => { if (!rows[i].dupKind) rows[i].include = on; }); draw(); return; }
     const allLearn = e.target.closest('[data-alllearn]');
     if (allLearn) { const on = allLearn.checked; visibleIdx().forEach((i) => { if (rows[i].canLearn && rows[i].productId) rows[i].learn = on; }); draw(); return; }
     if (e.target.closest('[data-onlycheck]')) { onlyCheck = e.target.closest('[data-onlycheck]').checked; pageNo = 1; draw(); return; }
@@ -1143,6 +1215,8 @@ function renderBulk(box, isIn) {
     }
     const btn = e.target; btn.disabled = true;
     const done = [];
+    const doneTxns = [];
+    const skipped = rows.filter((r) => !r.include);
     try {
       let orderCount = 0;
       // 상호별로 거래를 나눠 기록 (입고는 상호 하나 또는 없음)
@@ -1155,8 +1229,9 @@ function renderBulk(box, isIn) {
         const params = {
           type: ty, warehouseId: wh, bizDate: get('bizDate').value, partner: get('partner').value.trim(),
           companyCode: co, memo: `${isIn ? '일괄 입고' : '일괄 출고'} ${list.length}줄${list[0].file ? ` (${list[0].file})` : ''}`, requestId: requestIds.get(gk),
+          allowDupOrderNos: list.filter((r) => r.override && r.orderNo).map((r) => r.orderNo),
           items: list.map((r) => ({
-            productId: r.productId, qty: r.qty, refNo: r.orderNo, partner: r.partner || '', memo: [r.note, r.memo].filter(Boolean).join(' / '),
+            productId: r.productId, qty: r.qty, refNo: r.orderNo, partner: r.partner || '', memo: [r.override ? `중복 예외 출고: ${r.override}` : '', r.note, r.memo].filter(Boolean).join(' / '),
             order: isIn ? null : {
               channel: r.partner || get('partner').value.trim(), orderNo: r.orderNo, orderGroupNo: r.orderGroupNo || '', marketOrderNo: r.marketOrderNo || '',
               productName: r.raw, receiver: r.person, buyer: r.buyer || '', mobile: r.phone, phone: r.tel && r.tel !== r.phone ? r.tel : '', address: r.address, deliveryMemo: r.memo || '',
@@ -1168,6 +1243,7 @@ function renderBulk(box, isIn) {
           : await allowingNegative((neg) => (isIn ? postInOut({ ...params, allowNegative: neg }) : postOutWithOrders({ ...params, allowNegative: neg })));
         orderCount += res.orders?.length || 0;
         done.push(`${co ? codeName('COMPANY', co) : '상호 없음'}·${state.warehouses.find((w) => w.id === wh)?.name || wh} ${res.txnId}(${res.lines.length}줄)`);
+        doneTxns.push({ txnId: res.txnId, co, wh, ty, n: res.lines.length, qty: list.reduce((a, r) => a + r.qty, 0) });
         list.forEach((r) => { r.include = false; r.dup = `처리됨 ${res.txnId}`; });
       }
       // 제품 없는 수리 출고: 상호별로 주문 상세에만 기록
@@ -1192,7 +1268,9 @@ function renderBulk(box, isIn) {
       const learn = inc.filter((r) => r.learn).map((r) => ({ rawName: r.raw, modelCode: state.products.find((p) => p.id === r.productId)?.groupId })).filter((x) => x.modelCode);
       const learned = learn.length ? await addMappings(learn, isIn ? '일괄 입고 확인' : '주문 출고 확인') : 0;
       toast(`${isIn ? '입고' : '출고'}했습니다: ${done.join(', ')}${orderCount ? ` · 주문 상세 ${orderCount}건 저장` : ''}${learned ? ` · 사전에 ${learned}건 기억` : ''}`, 'success');
-      rows = []; files = []; get('orders').value = ''; result.innerHTML = ''; mapping.innerHTML = ''; requestIds = new Map();
+      rows = []; files = []; get('orders').value = ''; mapping.innerHTML = ''; requestIds = new Map();
+      result.innerHTML = doneHtml({ doneTxns, repairN: repairOnly.length, orderCount, learned, skipped });
+      result.scrollIntoView?.({ block: 'start' });
     } catch (err) {
       toast(`${done.length ? `${done.join(', ')} 처리 후 ` : ''}중단: ${err.message}`, 'error');
       if (done.length) draw();
@@ -1204,14 +1282,23 @@ function renderBulk(box, isIn) {
 export default {
   title: '입출고관리',
   render(el, params) {
-    current = params.get('tab') || current;
+    // 다른 화면(발주·하역·발주 제안)에서 품목을 넘겨 왔으면 그 탭을 먼저 엶
+    current = state.draft?.tab && TAB_INFO[state.draft.tab] ? state.draft.tab : (TAB_INFO[params.get('tab')] ? params.get('tab') : current);
     el.innerHTML = `
-      <div class="page-head"><div><h2>입출고관리</h2><p>바코드 스캔이나 모델코드로 품목을 추가하고 한 번에 처리합니다.</p></div></div>
+      <div class="page-head"><div><h2 data-tabtitle></h2><p data-tabdesc></p></div></div>
       <div class="card" style="margin-bottom:12px"><div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === current}">${l}</button>`).join('')}</div></div>
       <div data-body></div>`;
     const holder = el.querySelector('[data-body]');
     const show = () => {
       el.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === current)));
+      // 제목·설명·주소·왼쪽 메뉴를 지금 탭에 맞춤 (새로고침해도 같은 탭, 메뉴 표시도 따라감)
+      const [title, desc] = TAB_INFO[current];
+      el.querySelector('[data-tabtitle]').textContent = title;
+      el.querySelector('[data-tabdesc]').textContent = desc;
+      const want = `#/transactions?tab=${current}`;
+      if (location.hash !== want) history.replaceState(null, '', want);
+      const side = document.getElementById('sidebar'); if (side) setActiveMenu(side, '/transactions', current);
+      const top = document.getElementById('topbar'); if (top) setHeaderTitle(top, title);
       // 탭마다 새 상자: 이전 탭의 클릭 처리가 남아 팝업이 겹쳐 뜨지 않게
       const body = document.createElement('div');
       holder.replaceChildren(body);

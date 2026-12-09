@@ -55,7 +55,7 @@ async function openTodayPopup(kind) {
 }
 
 export default {
-  title: '대시보드',
+  title: '오늘 할 일',
   async render(el) {
     const activeProducts = state.products.filter((p) => p.active !== 'N');
     const low = lowStockProducts();
@@ -63,11 +63,18 @@ export default {
     const baseLow = low.filter((x) => x.status.baseLow).length;
 
     el.innerHTML = `
-      <div class="page-head"><div><h2>대시보드</h2><p>${escapeHtml(state.db?.title || '')} · ${state.loadedAt ? `${state.loadedAt.toLocaleTimeString('ko-KR')} 기준` : ''}</p></div></div>
-      <div data-backup></div>
+      <div class="page-head"><div><h2>오늘 할 일</h2><p>${escapeHtml(state.db?.title || '')} · ${state.loadedAt ? `${state.loadedAt.toLocaleTimeString('ko-KR')} 기준` : ''}</p></div></div>
+      <div class="quick-actions">
+        <a class="qa primary" href="#/transactions?tab=orders"><strong>주문 파일 출고</strong><span>카페24 파일 올리기</span></a>
+        <a class="qa" href="#/transactions?tab=out"><strong>직접 출고</strong><span>소매·수리·교환</span></a>
+        <a class="qa" href="#/transactions?tab=in"><strong>입고</strong><span>스캔·모델코드</span></a>
+        <a class="qa" href="#/transactions?tab=detail"><strong>주문 조회</strong><span>반품·교환 접수</span></a>
+        <a class="qa" href="#/units"><strong>물건 추적</strong><span>라벨 찍기 · 반품·수리·대여</span></a>
+        <a class="qa" href="#/inventory"><strong>재고 현황</strong><span>창고별 수량</span></a>
+      </div>
       <div data-unload></div>
-      <div data-repair></div>
-      <div data-claim></div>
+      <div class="card todo-card"><div class="card-head"><h3>처리할 일</h3><span class="td-sub" data-todo-sum></span></div><div data-todo><div class="loading"><div class="spinner"></div>확인하는 중</div></div></div>
+      <h3 class="section-title">현황</h3>
       <div class="kpis">
         <div class="card kpi click" data-go="#/inventory" title="재고관리로 이동"><div class="label">총 재고 수량</div><div class="value num">${fmtNumber(totalStock())}</div><div class="sub">일반재고, 전체 창고 합계</div></div>
         <div class="card kpi click" data-go="#/products" title="제품관리로 이동"><div class="label">전체 제품 수</div><div class="value num">${fmtNumber(activeProducts.length)}</div><div class="sub">사용 중 · 중지 ${fmtNumber(state.products.length - activeProducts.length)}</div></div>
@@ -75,7 +82,6 @@ export default {
         <div class="card kpi click" data-pop="IN" title="오늘 입고 보기"><div class="label">오늘 입고</div><div class="value num" data-k="in">–</div><div class="sub" data-k="insub">개</div></div>
         <div class="card kpi click" data-pop="OUT" title="오늘 출고 보기"><div class="label">오늘 출고</div><div class="value num" data-k="out">–</div><div class="sub" data-k="outsub">개</div></div>
       </div>
-      <div class="kpis" data-kpis2></div>
       <div class="grid-2">
         <div class="card"><div class="card-head"><h3>최근 7일 재고 추이</h3></div><div class="card-body" data-trend><div class="loading"><div class="spinner"></div>거래기록을 읽는 중</div></div></div>
         <div class="card"><div class="card-head"><h3>창고별 재고 현황</h3></div><div class="card-body">${barList(warehouseTotals().filter((w) => w.warehouse.active !== 'N').map((w) => ({ label: w.warehouse.name, value: w.qty, sub: `${w.items}품목` })))}</div></div>
@@ -89,15 +95,6 @@ export default {
             ${s.baseLow ? '<span class="chip warn">기준창고 부족</span>' : ''}</div>`).join('')
     : '<div class="empty"><strong>부족한 제품이 없습니다</strong>안전재고를 설정한 제품만 판정합니다.</div>'}</div></div>
       </div>`;
-    // 백업 알림: 마지막 백업 후 일정 기간이 지나면 표시 (바로 백업할 수 있게)
-    const drawBackup = () => {
-      const b = backupStatus();
-      const box = el.querySelector('[data-backup]');
-      box.innerHTML = b.due ? `<div class="notice warn" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-        <span style="flex:1;min-width:240px">${b.last ? `마지막 백업이 <strong>${fmtNumber(b.days)}일 전</strong>(${escapeHtml(b.last.slice(0, 16))})입니다.` : '아직 백업 사본을 만든 적이 없습니다.'} ${BACKUP_REMIND_DAYS}일에 한 번은 백업해 두는 것을 권합니다.</span>
-        <button class="btn sm" data-backup-now>지금 백업</button></div>` : '';
-    };
-    drawBackup();
     // 하역 예정: 연결된 하역일정 파일의 시트 이름(날짜)으로 오늘 이후 일정 (시트 목록만 읽음)
     if (!state.demo && linkedFile()) {
       openDriveBook().then(async (b) => {
@@ -112,45 +109,55 @@ export default {
           ${fresh ? `<span class="chip info">새 일정 ${fresh}</span>` : ''}<span class="spacer"></span><a href="#/unloading">하역일정 보기</a></div>`;
       }).catch((e) => console.warn('대시보드 하역 예정 표시 실패 (하역일정 화면에서 확인)', e));
     }
-    // 수리 진행: 진행 중인 건이 있을 때만 한 줄 (부품 지연·발주 필요·판매 등록 대기)
-    repairSummary().then((x) => {
-      const box = el.querySelector('[data-repair]'); if (!box || !x.open) return;
-      box.innerHTML = `<div class="notice" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><strong>수리 진행 ${fmtNumber(x.open)}건</strong>
-        ${x.needOrder ? `<span class="chip danger">부품 발주 필요 ${fmtNumber(x.needOrder)}</span>` : ''}${x.late ? `<span class="chip danger">부품 지연 ${fmtNumber(x.late)}</span>` : ''}${x.sale ? `<span class="chip info">판매 등록 대기 ${fmtNumber(x.sale)}</span>` : ''}
-        <span class="spacer"></span><a href="#/repairs">수리 보기</a></div>`;
-    }).catch((e) => console.warn('대시보드 수리 요약 실패 (수리 화면에서 확인)', e));
-    // 배송비 청구: 운임을 넣었는데 아직 청구하지 않은 청구 대상 건, 입금 대기
-    Promise.all([loadRma(), loadFreight()]).then(() => {
-      const box = el.querySelector('[data-claim]'); if (!box) return;
-      const todo = (state.rma || []).filter((r) => isClaimTarget(r) && claimStatus(r) === '미청구' && freightSummary(r).total > 0);
-      const wait = (state.rma || []).filter((r) => claimStatus(r) === '청구함');
-      if (!todo.length && !wait.length) return;
-      const amt = (list) => list.reduce((a, r) => a + (r.claimAmount || freightSummary(r).total), 0);
-      box.innerHTML = `<div class="notice" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><strong>배송비 청구</strong>
-        ${todo.length ? `<span class="chip danger">미청구 ${fmtNumber(todo.length)}건 · ${fmtNumber(amt(todo))}원</span>` : ''}${wait.length ? `<span class="chip info">입금 대기 ${fmtNumber(wait.length)}건 · ${fmtNumber(amt(wait))}원</span>` : ''}
-        <span class="spacer"></span><a href="#/returns?tab=freight">청구 목록 보기</a></div>`;
-    }).catch((e) => console.warn('대시보드 배송비 청구 요약 실패 (반품/교환 화면에서 확인)', e));
-    el.querySelector('[data-backup]').addEventListener('click', async (e) => {
+    // ---------- 처리할 일: 흩어져 있던 알림(백업·수리·배송비·반품·검수·대여·재고)을 한 목록으로 ----------
+    // 각 줄: 무엇을, 몇 건, 어디서 처리하는지. 급한 것(빨강)부터
+    const todo = [];
+    const add = (level, label, count, detail, href, extra = '') => { if (count > 0) todo.push({ level, label, count, detail, href, extra }); };
+    const neg = negativeStock();
+    add('danger', '마이너스 재고', new Set(neg.map((x) => x.productId)).size, '실물보다 많이 출고됨 · 입고나 재고 실사로 맞추세요', '#/inventory?show=neg');
+    add('warn', '안전재고 미달', low.length, `전체 기준 ${fmtNumber(totalLow)} · 기준창고 ${fmtNumber(baseLow)} · 발주 제안에서 한 번에 입고 초안`, '#/inventory?view=order');
+    const drawTodo = () => {
+      const box = el.querySelector('[data-todo]'); if (!box) return;
+      const b = backupStatus();
+      const list = todo.filter((t) => t.label !== '백업');
+      if (b.due) list.push({ level: 'warn', label: '백업', count: b.last ? b.days : 0, unit: b.last ? '일 지남' : '', detail: b.last ? `마지막 백업 ${escapeHtml(b.last.slice(0, 16))} · ${BACKUP_REMIND_DAYS}일에 한 번 권장` : '아직 백업 사본이 없습니다', href: '', extra: '<button class="btn sm" data-backup-now>지금 백업</button>' });
+      const order = { danger: 0, warn: 1, info: 2 };
+      list.sort((a, c) => order[a.level] - order[c.level]);
+      el.querySelector('[data-todo-sum]').textContent = list.length ? `${list.length}가지` : '';
+      box.innerHTML = list.length ? list.map((t) => `<div class="todo-row lv-${t.level}">
+          <span class="todo-dot"></span>
+          <div class="grow"><div class="td-main">${escapeHtml(t.label)}</div><div class="td-sub">${t.detail}</div></div>
+          ${t.count ? `<span class="todo-count num">${fmtNumber(t.count)}<small>${t.unit ?? '건'}</small></span>` : ''}
+          ${t.extra || ''}${t.href ? `<a class="btn sm" href="${t.href}">처리하기</a>` : ''}</div>`).join('')
+        : '<div class="empty"><strong>밀린 일이 없습니다</strong>반품·검수·대여·재고 부족 모두 깨끗합니다.</div>';
+    };
+    drawTodo();
+    const later = [
+      repairSummary().then((x) => {
+        add('danger', '수리 부품 발주 필요', x.needOrder, '진단이 끝났는데 부품을 아직 주문하지 않은 수리', '#/repairs');
+        add('danger', '수리 부품 지연', x.late, '도착 예정일이 지난 부품', '#/repairs');
+        add('info', '수리 완료 · 판매 등록 대기', x.sale, '고친 제품을 재고(또는 자산)로 올리세요', '#/repairs');
+      }),
+      Promise.all([loadRma(), loadFreight()]).then(() => {
+        const unclaimed = (state.rma || []).filter((r) => isClaimTarget(r) && claimStatus(r) === '미청구' && freightSummary(r).total > 0);
+        const wait = (state.rma || []).filter((r) => claimStatus(r) === '청구함');
+        const amt = (list) => list.reduce((a, r) => a + (r.claimAmount || freightSummary(r).total), 0);
+        add('warn', '배송비 미청구', unclaimed.length, `${fmtNumber(amt(unclaimed))}원 · 마켓에 청구하지 않은 반품 운임`, '#/returns?tab=freight');
+        add('info', '배송비 입금 대기', wait.length, `${fmtNumber(amt(wait))}원`, '#/returns?tab=freight');
+      }),
+      Promise.all([rmaCounts(), loadInspections(), rentalFleet()]).then(([rc, insp, fleet]) => {
+        add(rc.pre ? 'danger' : 'warn', '반품·교환 입고 대기', rc.waiting, `회수 중인 물건 · 선발송 ${fmtNumber(rc.pre)}건 포함 진행 중 ${fmtNumber(rc.open)}건`, '#/returns?tab=입고대기');
+        add('warn', '검수 대기', insp.filter((q) => q.status === '대기').length, '불량 반품·대여 반납 이상 장비 판정 (재고 복귀/수리/폐기)', '#/inspections');
+        add('danger', '대여 반납 지연', fleet.filter((x) => x.overdue).length, `반납 예정일이 지난 장비 · 대여 중 ${fmtNumber(fleet.filter((x) => x.active).length)}대`, '#/rentals');
+      }),
+    ];
+    later.forEach((pr) => pr.then(drawTodo).catch((e) => console.warn('처리할 일 일부를 불러오지 못했습니다', e)));
+    el.querySelector('[data-todo]').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-backup-now]'); if (!btn) return;
       btn.disabled = true; btn.textContent = '백업하는 중…';
-      try { const copy = await backupDb(); toast(`백업을 만들었습니다: ${copy.name}`, 'success'); drawBackup(); }
+      try { const copy = await backupDb(); toast(`백업을 만들었습니다: ${copy.name}`, 'success'); drawTodo(); }
       catch (err) { toast(err.message, 'error'); btn.disabled = false; btn.textContent = '지금 백업'; }
     });
-
-    Promise.all([rmaCounts(), loadInspections(), rentalFleet()]).then(([rc, insp, fleet]) => {
-      const open = { length: rc.open };
-      const pre = rc.pre;
-      const waitQ = insp.filter((q) => q.status === '대기').length;
-      const overdue = fleet.filter((x) => x.overdue).length;
-      const neg = negativeStock();
-      el.querySelector('[data-kpis2]').innerHTML = `
-        <div class="card kpi click ${pre ? 'alert' : ''}" data-go="#/returns" title="반품/교환으로 이동"><div class="label">반품·교환 진행 중</div><div class="value num">${fmtNumber(open.length)}</div><div class="sub">입고대기 ${fmtNumber(rc.waiting)} · 선발송 ${fmtNumber(pre)}</div></div>
-        <div class="card kpi click ${waitQ ? 'alert' : ''}" data-go="#/inspections" title="검수로 이동"><div class="label">검수 대기</div><div class="value num">${fmtNumber(waitQ)}</div><div class="sub">불량 반품·대여 반납 이상</div></div>
-        <div class="card kpi click" data-go="#/rentals" title="대여로 이동"><div class="label">대여 중</div><div class="value num">${fmtNumber(fleet.filter((x) => x.active).length)}</div><div class="sub">대여 장비 ${fmtNumber(fleet.length)}대</div></div>
-        <div class="card kpi click ${overdue ? 'alert' : ''}" data-go="#/rentals" title="대여로 이동"><div class="label">반납 예정일 지남</div><div class="value num">${fmtNumber(overdue)}</div><div class="sub">대여 장비</div></div>
-        ${neg.length ? `<div class="card kpi click alert" data-go="#/inventory?show=neg" title="마이너스 재고 보기"><div class="label">마이너스 재고</div><div class="value num">${fmtNumber(new Set(neg.map((x) => x.productId)).size)}</div><div class="sub">품목 · 입고나 재고조정으로 맞춰 주세요</div></div>` : ''}`;
-    }).catch((e) => { el.querySelector('[data-kpis2]').innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`; });
-    el.querySelector('[data-kpis2]').addEventListener('click', (e) => { const k = e.target.closest('[data-go]'); if (k) navigate(k.dataset.go); });
     el.querySelector('.kpis').addEventListener('click', (e) => {
       const k = e.target.closest('.kpi');
       if (!k) return;
@@ -169,7 +176,7 @@ export default {
       const whName = (id) => state.warehouses.find((w) => w.id === id)?.name || id;
       el.querySelector('[data-recent]').innerHTML = sum.recent.length
         ? `<div class="table-wrap"><table class="data"><thead><tr><th>일시</th><th>유형</th><th>제품</th><th>창고</th><th class="r">수량</th></tr></thead><tbody>
-          ${sum.recent.map((l) => `<tr><td class="td-sub">${escapeHtml(shortDateTime(l.createdAt))}</td><td>${escapeHtml(codeName('TXN_TYPE', l.type))}</td><td>${escapeHtml(productName(l.productId))}</td><td>${escapeHtml(whName(l.warehouseId))}</td><td class="r num">${l.qty > 0 ? '+' : ''}${fmtNumber(l.qty)}</td></tr>`).join('')}
+          ${sum.recent.map((l) => `<tr><td class="td-sub">${escapeHtml(shortDateTime(l.createdAt))}</td><td style="white-space:nowrap">${escapeHtml(codeName('TXN_TYPE', l.type))}</td><td><span class="td-main">${escapeHtml(state.products.find((p) => p.id === l.productId)?.groupId || l.productId)}</span> <span class="td-sub">${escapeHtml(productName(l.productId).slice(0, 28))}</span></td><td>${escapeHtml(whName(l.warehouseId))}</td><td class="r num">${l.qty > 0 ? '+' : ''}${fmtNumber(l.qty)}</td></tr>`).join('')}
           </tbody></table></div>`
         : '<div class="empty"><strong>아직 거래가 없습니다</strong><a href="#/transactions">입출고관리</a>에서 첫 입고를 등록하세요.</div>';
     } catch (e) {
