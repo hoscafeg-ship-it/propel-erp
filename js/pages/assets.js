@@ -5,7 +5,7 @@ import { escapeHtml, fmtNumber } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
 import { openModal, toast } from '../components/modal.js';
 import { warehouseOptions, codeOptions, productLabel, warehouseLabel } from '../components/formParts.js';
-import { loadAssets, registerAssets, changeStatus, moveAsset, closeAsset, returnToStock, assetHistory, sellAsset } from '../services/assetService.js';
+import { loadAssets, registerAssets, changeStatus, moveAsset, closeAsset, returnToStock, assetHistory, sellAsset, undoReturn } from '../services/assetService.js';
 import { codeName } from '../services/dbService.js';
 import { resolve } from '../services/dictionaryService.js';
 import { toCsv, downloadText } from '../utils/exporter.js';
@@ -86,6 +86,9 @@ async function openDetail(asset) {
         <label class="field" data-show="close" hidden><span>종료 구분</span><select class="input" name="closeReason"><option>폐기</option><option>기타</option><option value="판매">판매 (주문 기록 없이 종료만)</option></select></label>
         <label class="field full"><span>사유</span><input class="input" name="reason" maxlength="200"></label>
       </div>` : ''}
+      ${asset.state === '종료' && asset.closeReason === '일반재고 복귀' ? `<h3 class="section-title">복귀 취소</h3>
+      <p class="td-sub">잘못 복귀시켰다면 되돌립니다. 일반재고에서 1개를 빼는 취소 거래를 만들고, 자산은 원래 상태(${escapeHtml(codeName('ASSET_STATUS', asset.status))})로 다시 "보유"가 됩니다.</p>
+      <label class="field full"><span>취소 사유</span><input class="input" name="undoReason" maxlength="200" placeholder="예: 중고인데 일반재고로 잘못 복귀"></label>` : ''}
       <h3 class="section-title">상태 변경 이력</h3><div data-history><div class="loading"><div class="spinner"></div></div></div>`,
     actions: asset.state === '보유' ? [{ label: '닫기' }, { label: '라벨 인쇄', onClick: () => { chooseSizeAndPrint([asset]); return false; } }, {
       label: '적용', variant: 'primary', submit: true,
@@ -105,7 +108,16 @@ async function openDetail(asset) {
         toast('자산을 변경했습니다.', 'success');
         return true;
       },
-    }] : [{ label: '닫기' }, { label: '라벨 인쇄', onClick: () => { chooseSizeAndPrint([asset]); return false; } }],
+    }] : [{ label: '닫기' }, { label: '라벨 인쇄', onClick: () => { chooseSizeAndPrint([asset]); return false; } },
+      ...(asset.closeReason === '일반재고 복귀' ? [{
+        label: '복귀 취소', variant: 'danger', submit: true,
+        async onClick({ body }) {
+          const reason = body.querySelector('[name=undoReason]').value.trim();
+          const res = await allowingNegative((neg) => undoReturn(asset, reason, { allowNegative: neg }));
+          toast(`복귀를 취소했습니다. 자산 ${asset.id}은(는) 다시 보유 중이고, 일반재고에서 1개 뺐습니다 (취소 거래 ${res.txnId}).`, 'success');
+          return true;
+        },
+      }] : [])],
   });
   const actionSel = m.body.querySelector('[name=action]');
   actionSel?.addEventListener('change', () => m.body.querySelectorAll('[data-show]').forEach((x) => { x.hidden = x.dataset.show !== actionSel.value; }));

@@ -352,7 +352,7 @@ export function postTransfer({ fromId, toId, items, bizDate, memo, requestId, al
  * lines = [줄번호…] 를 주면 그 줄만 취소(일괄 출고 중 손님 한 명의 주문 등). 없으면 아직 취소 안 된 줄 전부.
  * 창고 이동은 나가고 들어오는 줄이 짝이라 통째로만 취소. 재고가 마이너스가 되면 allowNegative 필요
  */
-export async function cancelTxn(txnId, reason, { allowNegative = false, lines: only = null } = {}) {
+export async function cancelTxn(txnId, reason, { allowNegative = false, lines: only = null, assetReturn = false, afterInLock = null } = {}) {
   if (!String(reason || '').trim()) throw new ApiError('validation', '취소 사유를 입력해 주세요.');
   if (archivedYears().has(ledgerYearOf(txnId)) && !state.sheetTitles.includes(ledgerSheet(ledgerYearOf(txnId)))) {
     throw new ApiError('validation', `${ledgerYearOf(txnId)}년 거래는 보관 파일로 옮겨져 취소할 수 없습니다. 필요하면 올해 날짜로 반대 거래(입고·출고)를 등록해 주세요.`);
@@ -368,7 +368,9 @@ export async function cancelTxn(txnId, reason, { allowNegative = false, lines: o
     if (only && target.length !== only.length) throw new ApiError('validation', '고른 줄 중에 이미 취소됐거나 없는 줄이 있습니다. 새로고침한 뒤 다시 골라 주세요.');
     if (!target.length) throw new ApiError('validation', '취소할 줄을 골라 주세요.');
     if (original[0].kind === 'TRF' && target.length !== active.length) throw new ApiError('validation', '창고 이동은 줄을 나눠 취소할 수 없습니다. 전체를 취소해 주세요.');
-    if (original.some((l) => l.assetId)) throw new ApiError('validation', '자산 전환·복귀 거래는 자산관리 화면에서 처리해 주세요.');
+    // 자산 복귀(CNV_FROM_ASSET)는 자산을 다시 '보유'로 되돌리는 것과 함께만 취소 (assetService.undoReturn 에서 호출)
+    const onlyReturn = target.every((l) => l.type === 'CNV_FROM_ASSET');
+    if (original.some((l) => l.assetId) && !(assetReturn && onlyReturn)) throw new ApiError('validation', '자산 전환·복귀 거래는 자산관리 화면에서 처리해 주세요.');
     if (original.some((l) => l.adjustmentId)) throw new ApiError('validation', '재고조정은 취소하지 않고, 실사를 다시 해서 조정해 주세요.');
     const lines = target.map((l) => ({
       type: 'CXL', productId: l.productId, warehouseId: l.warehouseId, qty: -l.qty,
@@ -383,6 +385,7 @@ export async function cancelTxn(txnId, reason, { allowNegative = false, lines: o
       const rows = new Map(marked.map((m) => [m._row, m]));
       e.rows = e.rows.map((l) => rows.get(l._row) || l);
     }
+    if (afterInLock) await afterInLock(res, target);
     return res;
   });
   notifyStateChange();

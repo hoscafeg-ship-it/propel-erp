@@ -46,7 +46,8 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
   const refCount = new Set(lines.map((l) => l.refNo).filter(Boolean)).size;
   const active = lines.filter((l) => l.cancelled !== 'Y');
   const cancelledN = lines.length - active.length;
-  const cancellable = h.kind !== 'CXL' && active.length > 0 && !lines.some((l) => l.assetId || l.adjustmentId);
+  const assetReturn = active.length > 0 && lines.every((l) => l.type === 'CNV_FROM_ASSET' && l.assetId); // 자산 복귀 → 자산 다시 보유로
+  const cancellable = h.kind !== 'CXL' && active.length > 0 && (assetReturn || !lines.some((l) => l.assetId || l.adjustmentId));
   const byLine = h.kind !== 'TRF' && lines.length > 1; // 줄 골라 취소 (창고 이동은 통째로만)
   const cancelIds = [...new Set(lines.map((l) => l.cancelTxnId).filter(Boolean))];
   const m = openModal({
@@ -71,7 +72,7 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
       <div class="table-wrap" ${h.kind === 'TRF' ? 'hidden' : ''}><table class="data"><thead><tr>${cancellable && byLine ? '<th></th>' : ''}<th>#</th><th>제품</th><th>창고</th><th class="r">수량</th><th class="r">처리 후 재고</th><th>주문번호 · 경로</th>${orders.length ? '<th>받는 사람</th>' : ''}</tr></thead><tbody>
         ${lines.map((l) => { const o = orderOf(l); const p = state.products.find((x) => x.id === l.productId); const off = l.cancelled === 'Y'; return `<tr class="${off ? 'cancelled' : ''}" data-line="${l.line}" data-text="${escapeHtml([p?.groupId, l.refNo, o?.receiver, o?.mobile].join(' ').toLowerCase())}">${cancellable && byLine ? `<td>${off ? '' : `<input type="checkbox" data-pick="${l.line}" ${preselectLine === l.line ? 'checked' : ''} aria-label="${l.line}번 줄 고르기">`}</td>` : ''}<td>${l.line}</td><td><span class="td-main">${escapeHtml(p?.groupId || l.productId)}</span><div class="td-sub">${escapeHtml(codeName('TXN_TYPE', l.type))}${off ? ' · 취소됨' : ''}</div></td><td>${escapeHtml(warehouseLabel(l.warehouseId))}</td><td class="r">${qtyHtml(l.qty)}</td><td class="r num">${fmtNumber(l.after)}</td><td class="td-sub">${escapeHtml(l.refNo || '')}${l.partner ? `<div>${escapeHtml(l.partner)}</div>` : ''}</td>${orders.length ? `<td>${o ? `${escapeHtml(o.receiver)}<div class="td-sub">${escapeHtml(formatPhone(o.mobile || o.phone))}</div>${off ? '' : `<button type="button" class="btn xs" data-rentorder="${l.line}" title="이 주문을 대여로 등록">대여로</button>`}` : ''}</td>` : ''}</tr>`; }).join('')}
       </tbody></table></div>
-      ${cancellable ? `<h3 class="section-title">취소</h3><p class="td-sub">원거래는 그대로 두고, 수량을 되돌리는 취소 거래를 새로 만듭니다.${byLine ? ' 손님 한 명의 주문만 취소하려면 그 줄만 고르세요.' : ''}</p>
+      ${cancellable ? `<h3 class="section-title">취소</h3><p class="td-sub">원거래는 그대로 두고, 수량을 되돌리는 취소 거래를 새로 만듭니다.${assetReturn ? ' 자산은 원래 상태(중고·리퍼 등)로 다시 "보유"가 됩니다.' : ''}${byLine ? ' 손님 한 명의 주문만 취소하려면 그 줄만 고르세요.' : ''}</p>
         <label class="field" data-field="reason"><span>취소 사유</span><input class="input" name="reason" maxlength="200" placeholder="예: 고객 주문 취소, 수량 오입력"></label>` : ''}`,
     actions: cancellable ? [
       { label: '닫기' },
@@ -79,6 +80,19 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
         label: byLine ? '취소하기' : '거래 취소', variant: 'danger', submit: true,
         async onClick({ body }) {
           const reason = body.querySelector('[name=reason]').value.trim();
+          if (assetReturn) {
+            const A = await import('../services/assetService.js');
+            await A.loadAssets(true);
+            const ids = [...new Set(active.map((l) => l.assetId))];
+            for (const id of ids) {
+              const a = state.assets.find((x) => x.id === id);
+              if (!a) throw new Error(`자산 ${id}을(를) 찾지 못했습니다.`);
+              await allowingNegative((neg) => A.undoReturn(a, reason, { allowNegative: neg }));
+            }
+            toast(`복귀를 취소했습니다. 자산 ${ids.join(', ')}은(는) 다시 보유 중입니다.`, 'success');
+            onChanged?.();
+            return true;
+          }
           const picked = [...body.querySelectorAll('[data-pick]:checked')].map((c) => Number(c.dataset.pick));
           const only = byLine && picked.length ? picked : null;
           if (!only && active.length > 1 && !(await confirmDialog(`남은 ${active.length}줄을 모두 취소할까요? 한 손님 주문만 취소하려면 그 줄을 고르세요.`, { confirmLabel: '전체 취소', danger: true }))) return false;

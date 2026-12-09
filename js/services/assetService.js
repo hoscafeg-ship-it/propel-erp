@@ -4,7 +4,7 @@ import { SHEET } from '../core/schema.js';
 import { state, notifyStateChange } from '../core/state.js';
 import { table, withLock, ApiError } from './api.js';
 import { reserveSequence, writeLog, codeName } from './dbService.js';
-import { commitInLock } from './transactionService.js';
+import { commitInLock, cancelTxn, ledgerBetween } from './transactionService.js';
 import { nowString, dateString } from '../utils/formatter.js';
 import { recordOrdersOnly } from './orderService.js';
 import { formatSeqId, timeId } from '../utils/idGenerator.js';
@@ -151,4 +151,41 @@ export function returnToStock(asset, reason) {
     }], { memo: '자산 복귀' }, { allowInactive: true });
     return { closeTxnId: res.txnId };
   });
+}
+
+/** 복귀를 되돌릴 원장 거래 찾기: 자산 행의 closeTxnId, 없으면 원장에서 이 자산의 복귀 줄 */
+async function returnTxnOf(asset) {
+  if (asset.closeTxnId) return asset.closeTxnId;
+  const from = (asset.closedAt || asset.updatedAt || '').slice(0, 10) || dateString();
+  const lines = await ledgerBetween(from, dateString());
+  const l = lines.filter((x) => x.assetId === asset.id && x.type === 'CNV_FROM_ASSET' && x.cancelled !== 'Y').pop();
+  return l?.txnId || '';
+}
+
+/**
+ * 일반재고 복귀 취소: 복귀 입고를 취소 거래로 되돌려 일반재고에서 1개 빼고, 자산은 원래 상태(중고·리퍼 등)로 다시 "보유"
+ * (예전에 중고를 일반재고로 잘못 복귀시킨 것 바로잡기)
+ */
+export async function undoReturn(asset, reason, { allowNegative = false } = {}) {
+  if (asset.state !== '종료' || asset.closeReason !== '일반재고 복귀') throw new ApiError('validation', '일반재고로 복귀한 자산만 복귀 취소할 수 있습니다.');
+  if (!String(reason || '').trim()) throw new ApiError('validation', '취소 사유를 입력해 주세요.');
+  const txnId = await returnTxnOf(asset);
+  if (!txnId) throw new ApiError('validation', '이 자산의 복귀 거래를 찾지 못했습니다. 거래 내역에서 확인해 주세요.');
+  let saved = null;
+  const res = await cancelTxn(txnId, `복귀 취소(${asset.id}): ${reason}`, {
+    allowNegative, assetReturn: true,
+    afterInLock: async (r, target) => {
+      if (!target.some((l) => l.assetId === asset.id)) throw new ApiError('validation', '복귀 거래와 자산이 맞지 않습니다.');
+      const all = await table.read(SHEET.ASSETS);
+      const cur = all.find((a) => a.id === asset.id);
+      if (!cur || cur.state !== '종료' || cur.closeReason !== '일반재고 복귀') throw new ApiError('conflict', '다른 사용자가 먼저 이 자산을 변경했습니다. 새로고침한 뒤 다시 시도해 주세요.');
+      saved = { ...cur, state: '보유', closedAt: '', closeReason: '', closeTxnId: '', updatedAt: nowString(), updatedBy: who(), version: cur.version + 1 };
+      await table.writeRow(SHEET.ASSETS, cur._row, saved);
+      await table.append(SHEET.ASSET_HISTORY, [historyRow(cur, `일반재고 복귀 취소 (취소 거래 ${r.txnId})`, cur, saved, reason)]);
+    },
+  });
+  if (saved) state.assets = (state.assets || []).map((a) => (a.id === saved.id ? saved : a));
+  notifyStateChange();
+  await writeLog('자산', '자산관리', asset.id, `일반재고 복귀 취소 → ${res.txnId}: ${reason}`);
+  return { ...res, asset: saved };
 }
