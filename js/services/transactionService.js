@@ -308,14 +308,17 @@ export function buildInOutLines({ type, warehouseId, items, companyCode = '', ta
 /**
  * 이미 출고된 주문번호 찾기 (최근 120일, 취소한 출고 제외). 같은 요청을 다시 보낸 경우(exceptRequestId)는 빼고 셈
  */
-export async function findShippedOrderNos(nos, { exceptRequestId = '', days = 120 } = {}) {
+export async function findShippedOrderNos(nos, { exceptRequestId = '', days = 120, companyCode = '' } = {}) {
   const want = new Set(nos.map((n) => String(n || '').trim()).filter(Boolean));
   if (!want.size) return [];
   const to = dateString();
   const lines = await ledgerBetween(daysBefore(to, days), to);
   const hit = new Map();
   lines.forEach((l) => {
-    if (l.kind !== 'OUT' || l.cancelled === 'Y' || !l.refNo || !want.has(String(l.refNo).trim())) return;
+    if (l.kind !== 'OUT' || l.cancelled === 'Y' || !l.refNo) return;
+    // 카페24 주문번호는 쇼핑몰(상호)마다 따로 매겨지므로, 상호가 다르면 같은 번호여도 다른 주문
+    if (companyCode && l.companyCode && l.companyCode !== companyCode) return;
+    if (!want.has(String(l.refNo).trim())) return;
     if (exceptRequestId && l.requestId === exceptRequestId) return;
     if (!hit.has(String(l.refNo).trim())) hit.set(String(l.refNo).trim(), l.txnId);
   });
@@ -329,7 +332,7 @@ export async function postInOut(params) {
   const { type, bizDate, refNo, partner, memo, requestId, companyCode = '', allowNegative = false } = params;
   // 주문번호로 출고하는 경우: 이미 출고된 번호면 막음 (단건 출고)
   if (String(type).startsWith('OUT') && looksOrderNo(refNo)) {
-    const dups = await findShippedOrderNos([refNo, ...(params.items || []).map((i) => i.refNo)], { exceptRequestId: requestId });
+    const dups = await findShippedOrderNos([refNo, ...(params.items || []).map((i) => i.refNo)], { exceptRequestId: requestId, companyCode });
     if (dups.length) throw duplicateOrderError(dups);
   }
   return commit(codeName('TXN_TYPE', type), buildInOutLines(params), { bizDate, refNo, partner, memo, requestId, companyCode }, { allowNegative });
@@ -352,7 +355,7 @@ export function postTransfer({ fromId, toId, items, bizDate, memo, requestId, al
  * lines = [줄번호…] 를 주면 그 줄만 취소(일괄 출고 중 손님 한 명의 주문 등). 없으면 아직 취소 안 된 줄 전부.
  * 창고 이동은 나가고 들어오는 줄이 짝이라 통째로만 취소. 재고가 마이너스가 되면 allowNegative 필요
  */
-export async function cancelTxn(txnId, reason, { allowNegative = false, lines: only = null, assetReturn = false, afterInLock = null } = {}) {
+export async function cancelTxn(txnId, reason, { allowNegative = false, lines: only = null, assetReturn = false, assetConvert = false, afterInLock = null } = {}) {
   if (!String(reason || '').trim()) throw new ApiError('validation', '취소 사유를 입력해 주세요.');
   if (archivedYears().has(ledgerYearOf(txnId)) && !state.sheetTitles.includes(ledgerSheet(ledgerYearOf(txnId)))) {
     throw new ApiError('validation', `${ledgerYearOf(txnId)}년 거래는 보관 파일로 옮겨져 취소할 수 없습니다. 필요하면 올해 날짜로 반대 거래(입고·출고)를 등록해 주세요.`);
@@ -369,8 +372,10 @@ export async function cancelTxn(txnId, reason, { allowNegative = false, lines: o
     if (!target.length) throw new ApiError('validation', '취소할 줄을 골라 주세요.');
     if (original[0].kind === 'TRF' && target.length !== active.length) throw new ApiError('validation', '창고 이동은 줄을 나눠 취소할 수 없습니다. 전체를 취소해 주세요.');
     // 자산 복귀(CNV_FROM_ASSET)는 자산을 다시 '보유'로 되돌리는 것과 함께만 취소 (assetService.undoReturn 에서 호출)
+    // 자산 전환(CNV_TO_ASSET)은 자산 등록 취소와 함께만 (assetService.cancelRegistration)
     const onlyReturn = target.every((l) => l.type === 'CNV_FROM_ASSET');
-    if (original.some((l) => l.assetId) && !(assetReturn && onlyReturn)) throw new ApiError('validation', '자산 전환·복귀 거래는 자산관리 화면에서 처리해 주세요.');
+    const onlyConvert = target.every((l) => l.type === 'CNV_TO_ASSET');
+    if (original.some((l) => l.assetId) && !(assetReturn && onlyReturn) && !(assetConvert && onlyConvert)) throw new ApiError('validation', '자산 전환·복귀 거래는 자산관리 화면에서 처리해 주세요.');
     if (original.some((l) => l.adjustmentId)) throw new ApiError('validation', '재고조정은 취소하지 않고, 실사를 다시 해서 조정해 주세요.');
     const lines = target.map((l) => ({
       type: 'CXL', productId: l.productId, warehouseId: l.warehouseId, qty: -l.qty,
@@ -517,16 +522,17 @@ export async function ledgerSummary(days = 7) {
   return { todayIn: todayIn.size, todayOut: todayOut.size, todayInQty: inQty, todayOutQty: outQty, todayOutOrders: outOrders.size, trend, recent };
 }
 
-/** 최근 출고된 주문번호+제품 → 거래ID (같은 주문을 두 번 출고하지 않도록) */
+/** 최근 출고된 주문 → { 주문번호 → [{ co(상호), pid(제품), txnId }] } (같은 주문을 두 번 출고하지 않도록) */
 export async function shippedOrderKeys(days = 120) {
   const to = dateString();
   const lines = await ledgerBetween(daysBefore(to, days), to);
   const map = new Map();
-  // '주문번호|제품'과 '주문번호|*'(제품과 상관없이 그 주문번호가 출고됨) 둘 다 기록
+  // 같은 주문번호라도 상호가 다르면 다른 주문이므로 상호(co)를 함께 기록
   lines.forEach((l) => {
     if (l.kind !== 'OUT' || l.cancelled === 'Y' || !l.refNo) return;
-    map.set(`${l.refNo}|${l.productId}`, l.txnId);
-    map.set(`${l.refNo}|*`, l.txnId);
+    const k = String(l.refNo).trim();
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push({ co: l.companyCode || '', pid: l.productId, txnId: l.txnId });
   });
   return map;
 }

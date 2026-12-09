@@ -4,7 +4,7 @@ import { SHEET } from '../core/schema.js';
 import { state, notifyStateChange } from '../core/state.js';
 import { table, withLock, ApiError } from './api.js';
 import { reserveSequence, writeLog, codeName } from './dbService.js';
-import { commitInLock, cancelTxn, ledgerBetween } from './transactionService.js';
+import { commitInLock, cancelTxn, ledgerBetween, findTxn as findTxnLines } from './transactionService.js';
 import { nowString, dateString } from '../utils/formatter.js';
 import { recordOrdersOnly } from './orderService.js';
 import { formatSeqId, timeId } from '../utils/idGenerator.js';
@@ -188,4 +188,43 @@ export async function undoReturn(asset, reason, { allowNegative = false } = {}) 
   notifyStateChange();
   await writeLog('자산', '자산관리', asset.id, `일반재고 복귀 취소 → ${res.txnId}: ${reason}`);
   return { ...res, asset: saved };
+}
+
+/**
+ * 자산 등록 취소 (보유 중인 자산만): 잘못 등록한 자산을 없던 일로.
+ * 일반재고에서 전환해 온 자산이면 전환 출고 줄을 취소 거래로 되돌려 일반재고에 1개 다시 더함.
+ * 외부 입고·반품 검수·수리로 들어온 자산은 재고 거래 없이 자산만 "종료(등록 취소)".
+ */
+export async function cancelRegistration(asset, reason) {
+  if (asset.state !== '보유') throw new ApiError('validation', '보유 중인 자산만 등록 취소할 수 있습니다.');
+  if (!String(reason || '').trim()) throw new ApiError('validation', '취소 사유를 입력해 주세요.');
+  const converted = asset.source === '일반재고 전환' && asset.sourceTxnId;
+  const reopen = async (cxlTxnId = '') => {
+    const all = await table.read(SHEET.ASSETS);
+    const cur = all.find((a) => a.id === asset.id);
+    if (!cur || cur.state !== '보유' || cur.version !== asset.version) throw new ApiError('conflict', '다른 사용자가 먼저 이 자산을 변경했습니다. 새로고침한 뒤 다시 시도해 주세요.');
+    const next = { ...cur, state: '종료', closedAt: nowString(), closeReason: '등록 취소', closeTxnId: cxlTxnId, updatedAt: nowString(), updatedBy: who(), version: cur.version + 1 };
+    await table.writeRow(SHEET.ASSETS, cur._row, next);
+    await table.append(SHEET.ASSET_HISTORY, [historyRow(cur, `등록 취소${cxlTxnId ? ` (일반재고로 되돌림, 취소 거래 ${cxlTxnId})` : ''}`, cur, next, reason)]);
+    return next;
+  };
+  let saved = null; let txnId = '';
+  if (converted) {
+    const lines = await findTxnLines(asset.sourceTxnId);
+    const line = lines.find((l) => l.assetId === asset.id && l.type === 'CNV_TO_ASSET');
+    if (!line) throw new ApiError('validation', `전환 거래 ${asset.sourceTxnId}에서 이 자산 줄을 찾지 못했습니다.`);
+    if (line.cancelled === 'Y') throw new ApiError('validation', '전환 거래가 이미 취소돼 있습니다.');
+    if (line.warehouseId !== asset.warehouseId) throw new ApiError('validation', `전환할 때 창고(${whName(line.warehouseId)})와 지금 창고(${whName(asset.warehouseId)})가 다릅니다. 먼저 자산을 ${whName(line.warehouseId)}(으)로 이동한 뒤 등록 취소해 주세요.`);
+    const res = await cancelTxn(asset.sourceTxnId, `자산 등록 취소(${asset.id}): ${reason}`, {
+      lines: [line.line], assetConvert: true,
+      afterInLock: async (r) => { saved = await reopen(r.txnId); },
+    });
+    txnId = res.txnId;
+  } else {
+    saved = await withLock('자산 등록 취소', () => reopen(''));
+  }
+  state.assets = (state.assets || []).map((a) => (a.id === saved.id ? saved : a));
+  notifyStateChange();
+  await writeLog('자산', '자산관리', asset.id, `등록 취소${txnId ? ` → ${txnId}` : ''}: ${reason}`);
+  return { asset: saved, txnId };
 }

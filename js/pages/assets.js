@@ -5,7 +5,7 @@ import { escapeHtml, fmtNumber } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
 import { openModal, toast } from '../components/modal.js';
 import { warehouseOptions, codeOptions, productLabel, warehouseLabel } from '../components/formParts.js';
-import { loadAssets, registerAssets, changeStatus, moveAsset, closeAsset, returnToStock, assetHistory, sellAsset, undoReturn } from '../services/assetService.js';
+import { loadAssets, registerAssets, changeStatus, moveAsset, closeAsset, returnToStock, assetHistory, sellAsset, undoReturn, cancelRegistration } from '../services/assetService.js';
 import { codeName } from '../services/dbService.js';
 import { resolve } from '../services/dictionaryService.js';
 import { toCsv, downloadText } from '../utils/exporter.js';
@@ -71,7 +71,7 @@ async function openDetail(asset) {
       ${asset.state === '보유' ? `<h3 class="section-title">처리</h3>
       <div class="form-grid">
         <label class="field"><span>작업</span><select class="input" name="action">
-          <option value="sell">판매 출고 (자산에서 바로 판매)</option><option value="status">상태 변경</option><option value="move">창고 이동</option><option value="close">폐기·기타로 종료</option>
+          <option value="sell">판매 출고 (자산에서 바로 판매)</option><option value="status">상태 변경</option><option value="move">창고 이동</option><option value="close">폐기·기타로 종료</option><option value="unreg">등록 취소 (잘못 등록한 자산)</option>
           <option value="return" ${asset.status === 'NEW' ? '' : 'disabled'}>새제품 판정 → 일반재고로 복귀${asset.status === 'NEW' ? '' : ' (새제품 상태만 가능)'}</option></select></label>
         <div class="field full" data-show="sell"><p class="td-sub" style="margin:0">${escapeHtml(codeName('ASSET_STATUS', asset.status))} 제품은 일반재고(새제품)와 섞지 않고 여기서 바로 판매 처리합니다. 주문 상세에 "[${escapeHtml(codeName('ASSET_STATUS', asset.status))}] 제품명 (${escapeHtml(asset.id)})"으로 남아 나중에 반품 접수도 할 수 있습니다.</p></div>
         <label class="field" data-show="sell"><span>상호 *</span><select class="input" name="sCompany">${codeOptions('COMPANY', '', { allLabel: '— 상호 선택 —' })}</select></label>
@@ -84,6 +84,7 @@ async function openDetail(asset) {
         <label class="field" data-show="status" hidden><span>새 상태</span><select class="input" name="status">${codeOptions('ASSET_STATUS', asset.status, { only: ['NEW', 'REFURB', 'USED', 'DISPLAY', 'SAMPLE', 'MISSING_PART', 'ETC'] })}</select></label>
         <label class="field" data-show="move" hidden><span>이동할 창고</span><select class="input" name="wh">${warehouseOptions(asset.warehouseId)}</select></label>
         <label class="field" data-show="close" hidden><span>종료 구분</span><select class="input" name="closeReason"><option>폐기</option><option>기타</option><option value="판매">판매 (주문 기록 없이 종료만)</option></select></label>
+        <div class="field full" data-show="unreg" hidden><p class="td-sub" style="margin:0">${asset.source === '일반재고 전환' ? '일반재고에서 전환해 온 자산이라, 등록을 취소하면 일반재고에 1개가 다시 더해집니다 (취소 거래로 기록).' : `${escapeHtml(asset.source || '외부 입고')}(으)로 들어온 자산이라 재고는 바뀌지 않고, 자산만 "종료(등록 취소)"가 됩니다.`} 사유를 꼭 적어 주세요.</p></div>
         <label class="field full"><span>사유</span><input class="input" name="reason" maxlength="200"></label>
       </div>` : ''}
       ${asset.state === '종료' && asset.closeReason === '일반재고 복귀' ? `<h3 class="section-title">복귀 취소</h3>
@@ -100,6 +101,11 @@ async function openDetail(asset) {
         if (act === 'move') await moveAsset(asset, v('wh'), reason);
         if (act === 'close') await closeAsset(asset, v('closeReason'), reason);
         if (act === 'return') await returnToStock(asset, reason);
+        if (act === 'unreg') {
+          const r = await cancelRegistration(asset, reason);
+          toast(`자산 ${asset.id} 등록을 취소했습니다.${r.txnId ? ` 일반재고에 1개 다시 더했습니다 (취소 거래 ${r.txnId}).` : ''}`, 'success');
+          return true;
+        }
         if (act === 'sell') {
           const o = await sellAsset(asset, { companyCode: v('sCompany'), channel: v('sChannel').trim(), orderNo: v('sOrderNo').trim(), price: v('sPrice').trim(), receiver: v('sReceiver').trim(), mobile: v('sMobile').trim(), address: v('sAddress').trim(), reason });
           toast(`판매 출고했습니다. 주문 상세 ${o?.id || ''}에 기록됐습니다 (일반재고는 그대로).`, 'success');

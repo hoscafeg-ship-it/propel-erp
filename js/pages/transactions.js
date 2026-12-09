@@ -47,7 +47,8 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
   const active = lines.filter((l) => l.cancelled !== 'Y');
   const cancelledN = lines.length - active.length;
   const assetReturn = active.length > 0 && lines.every((l) => l.type === 'CNV_FROM_ASSET' && l.assetId); // 자산 복귀 → 자산 다시 보유로
-  const cancellable = h.kind !== 'CXL' && active.length > 0 && (assetReturn || !lines.some((l) => l.assetId || l.adjustmentId));
+  const assetConvert = active.length > 0 && lines.every((l) => l.type === 'CNV_TO_ASSET' && l.assetId); // 자산 전환 → 자산 등록 취소
+  const cancellable = h.kind !== 'CXL' && active.length > 0 && (assetReturn || assetConvert || !lines.some((l) => l.assetId || l.adjustmentId));
   const byLine = h.kind !== 'TRF' && lines.length > 1; // 줄 골라 취소 (창고 이동은 통째로만)
   const cancelIds = [...new Set(lines.map((l) => l.cancelTxnId).filter(Boolean))];
   const m = openModal({
@@ -72,7 +73,7 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
       <div class="table-wrap" ${h.kind === 'TRF' ? 'hidden' : ''}><table class="data"><thead><tr>${cancellable && byLine ? '<th></th>' : ''}<th>#</th><th>제품</th><th>창고</th><th class="r">수량</th><th class="r">처리 후 재고</th><th>주문번호 · 경로</th>${orders.length ? '<th>받는 사람</th>' : ''}</tr></thead><tbody>
         ${lines.map((l) => { const o = orderOf(l); const p = state.products.find((x) => x.id === l.productId); const off = l.cancelled === 'Y'; return `<tr class="${off ? 'cancelled' : ''}" data-line="${l.line}" data-text="${escapeHtml([p?.groupId, l.refNo, o?.receiver, o?.mobile].join(' ').toLowerCase())}">${cancellable && byLine ? `<td>${off ? '' : `<input type="checkbox" data-pick="${l.line}" ${preselectLine === l.line ? 'checked' : ''} aria-label="${l.line}번 줄 고르기">`}</td>` : ''}<td>${l.line}</td><td><span class="td-main">${escapeHtml(p?.groupId || l.productId)}</span><div class="td-sub">${escapeHtml(codeName('TXN_TYPE', l.type))}${off ? ' · 취소됨' : ''}</div></td><td>${escapeHtml(warehouseLabel(l.warehouseId))}</td><td class="r">${qtyHtml(l.qty)}</td><td class="r num">${fmtNumber(l.after)}</td><td class="td-sub">${escapeHtml(l.refNo || '')}${l.partner ? `<div>${escapeHtml(l.partner)}</div>` : ''}</td>${orders.length ? `<td>${o ? `${escapeHtml(o.receiver)}<div class="td-sub">${escapeHtml(formatPhone(o.mobile || o.phone))}</div>${off ? '' : `<button type="button" class="btn xs" data-rentorder="${l.line}" title="이 주문을 대여로 등록">대여로</button>`}` : ''}</td>` : ''}</tr>`; }).join('')}
       </tbody></table></div>
-      ${cancellable ? `<h3 class="section-title">취소</h3><p class="td-sub">원거래는 그대로 두고, 수량을 되돌리는 취소 거래를 새로 만듭니다.${assetReturn ? ' 자산은 원래 상태(중고·리퍼 등)로 다시 "보유"가 됩니다.' : ''}${byLine ? ' 손님 한 명의 주문만 취소하려면 그 줄만 고르세요.' : ''}</p>
+      ${cancellable ? `<h3 class="section-title">취소</h3><p class="td-sub">원거래는 그대로 두고, 수량을 되돌리는 취소 거래를 새로 만듭니다.${assetReturn ? ' 자산은 원래 상태(중고·리퍼 등)로 다시 "보유"가 됩니다.' : ''}${assetConvert ? ' 자산 등록도 함께 취소됩니다 (보유 중이고 전환한 창고에 있는 자산만).' : ''}${byLine ? ' 손님 한 명의 주문만 취소하려면 그 줄만 고르세요.' : ''}</p>
         <label class="field" data-field="reason"><span>취소 사유</span><input class="input" name="reason" maxlength="200" placeholder="예: 고객 주문 취소, 수량 오입력"></label>` : ''}`,
     actions: cancellable ? [
       { label: '닫기' },
@@ -94,6 +95,20 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
             return true;
           }
           const picked = [...body.querySelectorAll('[data-pick]:checked')].map((c) => Number(c.dataset.pick));
+          if (assetConvert) {
+            const A = await import('../services/assetService.js');
+            await A.loadAssets(true);
+            const ids = [...new Set(active.filter((l) => !picked.length || picked.includes(l.line)).map((l) => l.assetId))];
+            if (ids.length > 1 && !(await confirmDialog(`자산 ${ids.length}개의 등록을 모두 취소할까요?`, { confirmLabel: '전체 취소', danger: true }))) return false;
+            for (const id of ids) {
+              const a = state.assets.find((x) => x.id === id);
+              if (!a) throw new Error(`자산 ${id}을(를) 찾지 못했습니다.`);
+              await A.cancelRegistration(a, reason);
+            }
+            toast(`자산 ${ids.join(', ')} 등록을 취소하고 일반재고에 다시 더했습니다.`, 'success');
+            onChanged?.();
+            return true;
+          }
           const only = byLine && picked.length ? picked : null;
           if (!only && active.length > 1 && !(await confirmDialog(`남은 ${active.length}줄을 모두 취소할까요? 한 손님 주문만 취소하려면 그 줄을 고르세요.`, { confirmLabel: '전체 취소', danger: true }))) return false;
           const res = await allowingNegative((neg) => cancelTxn(txnId, reason, { allowNegative: neg, lines: only }));
@@ -632,27 +647,31 @@ function renderBulk(box, isIn) {
     if (!isIn) { try { shipped = await shippedOrderKeys(120); } catch (e) { toast(`출고 이력을 확인하지 못했습니다: ${e.message}`, 'error'); } }
     // 대여로 등록한 주문은 재고 출고 기록이 없으므로 대여 기록으로 따로 확인 (주문번호 기준)
     let rented = new Map();
-    if (!isIn) { try { const { loadRentals } = await import('../services/rentalService.js'); rented = new Map((await loadRentals(true)).filter((r) => r.orderNo).map((r) => [String(r.orderNo), r.id])); } catch { /* 대여 기록을 못 읽어도 출고 확인은 계속 */ } }
+    if (!isIn) { try { const { loadRentals } = await import('../services/rentalService.js'); rented = new Map((await loadRentals(true)).filter((r) => r.orderNo).map((r) => [String(r.orderNo), { id: r.id, co: r.companyCode || '' }])); } catch { /* 대여 기록을 못 읽어도 출고 확인은 계속 */ } }
     const seen = new Set();
     const out = [];
+    // 같은 주문번호라도 상호(다보·류테크·교성)가 다르면 다른 주문: 상호가 같거나 어느 한쪽이 비어 있을 때만 겹친 것으로 봄
+    const shippedHits = (r) => { const co = companyOf(r); return (shipped.get(String(r.orderNo)) || []).filter((h) => !co || !h.co || h.co === co); };
     // 100줄마다 잠깐 쉬어 화면이 멈추지 않게 (진행 상황 표시)
     for (let k = 0; k < list.length; k += 1) {
       if (k && k % 100 === 0) { result.innerHTML = `<div class="loading"><div class="spinner"></div>제품을 찾는 중 ${k} / ${list.length}</div>`; await new Promise((r) => setTimeout(r, 0)); }
       const o = list[k];
       const row = { ...o, qty: Math.max(1, o.qty || 1), orderNo: o.orderNo || '', person: o.person || '', phone: o.phone || '', address: o.address || '', include: true, dup: '', wh: get('wh').value, whManual: false, ...resolveRow(o) };
       if (!isIn && row.note) Object.assign(row, fromNote(row.note));
-      if (!isIn && row.orderNo && rented.has(String(row.orderNo))) { row.dup = `이미 대여 등록 ${rented.get(String(row.orderNo))}`; row.include = false; }
-      else if (!isIn && row.orderNo && shipped.has(`${row.orderNo}|*`) && !(row.productId && shipped.has(`${row.orderNo}|${row.productId}`))) {
-        // 같은 주문번호가 다른 제품으로 이미 출고됨 (그 사이 연결을 바꾼 경우 등): 카페24 품목별 주문번호는 줄마다 고유하므로 중복으로 봄
-        row.dup = `이미 출고 (다른 제품으로) ${shipped.get(`${row.orderNo}|*`)}`; row.include = false;
+      const rentedHit = !isIn && row.orderNo ? rented.get(String(row.orderNo)) : null;
+      if (rentedHit && (!companyOf(row) || !rentedHit.co || rentedHit.co === companyOf(row))) { row.dup = `이미 대여 등록 ${rentedHit.id}`; row.include = false; }
+      else if (!isIn && row.orderNo && shippedHits(row).length && !(row.productId && shippedHits(row).some((h) => h.pid === row.productId))) {
+        // 같은 상호의 같은 주문번호가 다른 제품으로 이미 출고됨 (그 사이 연결을 바꾼 경우 등): 카페24 품목별 주문번호는 줄마다 고유하므로 중복으로 봄
+        row.dup = `이미 출고 (다른 제품으로) ${shippedHits(row)[0].txnId}`; row.include = false;
       } else if (!isIn && row.orderNo && row.productId) {
-        const key = `${row.orderNo}|${row.productId}`;
-        if (shipped.has(key)) { row.dup = `이미 출고 ${shipped.get(key)}`; row.include = false; }
+        const hit = shippedHits(row).find((h) => h.pid === row.productId);
+        if (hit) { row.dup = `이미 출고 ${hit.txnId}`; row.include = false; }
       }
       // 이번에 올린 파일 안에서 같은 주문번호가 또 나오면 (제품이 달라도) 두 번째부터 중복
       if (!isIn && row.orderNo && !row.dup) {
-        if (seen.has(String(row.orderNo))) { row.dup = '파일 안 중복 (같은 주문번호)'; row.include = false; }
-        seen.add(String(row.orderNo));
+        const seenKey = `${companyOf(row)}|${row.orderNo}`;
+        if (seen.has(seenKey)) { row.dup = '파일 안 중복 (같은 주문번호)'; row.include = false; }
+        seen.add(seenKey);
       }
       out.push(row);
     }
