@@ -5,7 +5,7 @@ import { escapeHtml, fmtNumber } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
 import { openModal, toast } from '../components/modal.js';
 import { warehouseOptions, codeOptions, productLabel, warehouseLabel } from '../components/formParts.js';
-import { loadAssets, registerAssets, changeStatus, moveAsset, closeAsset, returnToStock, assetHistory } from '../services/assetService.js';
+import { loadAssets, registerAssets, changeStatus, moveAsset, closeAsset, returnToStock, assetHistory, sellAsset } from '../services/assetService.js';
 import { codeName } from '../services/dbService.js';
 import { resolve } from '../services/dictionaryService.js';
 import { toCsv, downloadText } from '../utils/exporter.js';
@@ -71,10 +71,19 @@ async function openDetail(asset) {
       ${asset.state === '보유' ? `<h3 class="section-title">처리</h3>
       <div class="form-grid">
         <label class="field"><span>작업</span><select class="input" name="action">
-          <option value="status">상태 변경</option><option value="move">창고 이동</option><option value="close">판매·폐기로 종료</option><option value="return">점검 완료 → 일반재고로 복귀</option></select></label>
-        <label class="field" data-show="status"><span>새 상태</span><select class="input" name="status">${codeOptions('ASSET_STATUS', asset.status, { only: ['NEW', 'REFURB', 'USED', 'DISPLAY', 'SAMPLE', 'MISSING_PART', 'ETC'] })}</select></label>
+          <option value="sell">판매 출고 (자산에서 바로 판매)</option><option value="status">상태 변경</option><option value="move">창고 이동</option><option value="close">폐기·기타로 종료</option>
+          <option value="return" ${asset.status === 'NEW' ? '' : 'disabled'}>새제품 판정 → 일반재고로 복귀${asset.status === 'NEW' ? '' : ' (새제품 상태만 가능)'}</option></select></label>
+        <div class="field full" data-show="sell"><p class="td-sub" style="margin:0">${escapeHtml(codeName('ASSET_STATUS', asset.status))} 제품은 일반재고(새제품)와 섞지 않고 여기서 바로 판매 처리합니다. 주문 상세에 "[${escapeHtml(codeName('ASSET_STATUS', asset.status))}] 제품명 (${escapeHtml(asset.id)})"으로 남아 나중에 반품 접수도 할 수 있습니다.</p></div>
+        <label class="field" data-show="sell"><span>상호 *</span><select class="input" name="sCompany">${codeOptions('COMPANY', '', { allLabel: '— 상호 선택 —' })}</select></label>
+        <label class="field" data-show="sell"><span>판매처·경로</span><input class="input" name="sChannel" placeholder="예: 당근, 매장, 스마트스토어"></label>
+        <label class="field" data-show="sell"><span>주문번호</span><input class="input" name="sOrderNo"></label>
+        <label class="field" data-show="sell"><span>판매가 (메모용)</span><input class="input" name="sPrice" inputmode="numeric"></label>
+        <label class="field" data-show="sell"><span>받는 사람</span><input class="input" name="sReceiver"></label>
+        <label class="field" data-show="sell"><span>연락처</span><input class="input" name="sMobile" inputmode="tel"></label>
+        <label class="field full" data-show="sell"><span>주소</span><input class="input" name="sAddress"></label>
+        <label class="field" data-show="status" hidden><span>새 상태</span><select class="input" name="status">${codeOptions('ASSET_STATUS', asset.status, { only: ['NEW', 'REFURB', 'USED', 'DISPLAY', 'SAMPLE', 'MISSING_PART', 'ETC'] })}</select></label>
         <label class="field" data-show="move" hidden><span>이동할 창고</span><select class="input" name="wh">${warehouseOptions(asset.warehouseId)}</select></label>
-        <label class="field" data-show="close" hidden><span>종료 구분</span><select class="input" name="closeReason"><option>판매</option><option>폐기</option><option>기타</option></select></label>
+        <label class="field" data-show="close" hidden><span>종료 구분</span><select class="input" name="closeReason"><option>폐기</option><option>기타</option><option value="판매">판매 (주문 기록 없이 종료만)</option></select></label>
         <label class="field full"><span>사유</span><input class="input" name="reason" maxlength="200"></label>
       </div>` : ''}
       <h3 class="section-title">상태 변경 이력</h3><div data-history><div class="loading"><div class="spinner"></div></div></div>`,
@@ -88,6 +97,11 @@ async function openDetail(asset) {
         if (act === 'move') await moveAsset(asset, v('wh'), reason);
         if (act === 'close') await closeAsset(asset, v('closeReason'), reason);
         if (act === 'return') await returnToStock(asset, reason);
+        if (act === 'sell') {
+          const o = await sellAsset(asset, { companyCode: v('sCompany'), channel: v('sChannel').trim(), orderNo: v('sOrderNo').trim(), price: v('sPrice').trim(), receiver: v('sReceiver').trim(), mobile: v('sMobile').trim(), address: v('sAddress').trim(), reason });
+          toast(`판매 출고했습니다. 주문 상세 ${o?.id || ''}에 기록됐습니다 (일반재고는 그대로).`, 'success');
+          return true;
+        }
         toast('자산을 변경했습니다.', 'success');
         return true;
       },

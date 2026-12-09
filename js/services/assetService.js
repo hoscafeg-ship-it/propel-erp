@@ -5,7 +5,8 @@ import { state, notifyStateChange } from '../core/state.js';
 import { table, withLock, ApiError } from './api.js';
 import { reserveSequence, writeLog, codeName } from './dbService.js';
 import { commitInLock } from './transactionService.js';
-import { nowString } from '../utils/formatter.js';
+import { nowString, dateString } from '../utils/formatter.js';
+import { recordOrdersOnly } from './orderService.js';
 import { formatSeqId, timeId } from '../utils/idGenerator.js';
 
 const who = () => state.user?.email || '';
@@ -119,8 +120,31 @@ export function closeAsset(asset, closeReason, reason) {
   return updateAsset(asset, patch, `종료(${closeReason})`, reason);
 }
 
-/** 점검 후 새제품으로 판매 가능 → 일반재고로 복귀 입고하고 자산 종료 */
+/**
+ * 자산 판매 출고: 중고·전시·리퍼 등은 일반재고를 거치지 않고 자산에서 바로 판매 (새제품 재고와 섞이지 않게)
+ * 자산은 "종료(판매)", 주문 상세에는 "[중고] 제품명 (A000001)"처럼 재고와 상관없는 줄로 기록 → 주문 상세에서 찾고 반품 접수 가능
+ */
+export async function sellAsset(asset, { companyCode = '', channel = '', orderNo = '', receiver = '', mobile = '', address = '', price = '', bizDate = dateString(), reason = '' } = {}) {
+  if (asset.state !== '보유') throw new ApiError('validation', '이미 종료된 자산입니다.');
+  if (!companyCode) throw new ApiError('validation', '판매한 상호를 골라 주세요.');
+  const label = codeName('ASSET_STATUS', asset.status);
+  const p = state.products.find((x) => x.id === asset.productId);
+  const memo = [price ? `판매가 ${price}` : '', reason].filter(Boolean).join(' · ');
+  const orders = await recordOrdersOnly({
+    companyCode, bizDate, status: `${label} 판매`,
+    items: [{ qty: 1, refNo: orderNo, partner: channel || `${label} 판매`, memo: [memo, `자산 ${asset.id}`].filter(Boolean).join(' · '),
+      order: { channel: channel || `${label} 판매`, orderNo, productName: `[${label}] ${p?.name || asset.productId} (${asset.id})`, receiver, mobile, address } }],
+  });
+  await updateAsset(asset, { state: '종료', closedAt: nowString(), closeReason: '판매' }, `판매 출고 (${label})`,
+    [orderNo && `주문 ${orderNo}`, receiver, memo, `주문상세 ${orders[0]?.id || ''}`].filter(Boolean).join(' · '));
+  return orders[0];
+}
+
+/** 새제품으로 판정된 자산만 일반재고로 복귀 입고하고 자산 종료 (중고·전시·리퍼 등은 새제품 재고와 섞이지 않게 막음) */
 export function returnToStock(asset, reason) {
+  if (asset.status !== 'NEW') {
+    throw new ApiError('validation', `"${codeName('ASSET_STATUS', asset.status)}" 상태는 일반재고(새제품)로 복귀할 수 없습니다. 점검해서 새제품으로 판정했다면 먼저 상태를 "새제품"으로 바꾸고, 그대로 팔 때는 "판매 출고"를 쓰세요.`);
+  }
   return updateAsset(asset, { state: '종료', closedAt: nowString(), closeReason: '일반재고 복귀' }, '일반재고 복귀', reason, async () => {
     const res = await commitInLock([{
       type: 'CNV_FROM_ASSET', productId: asset.productId, warehouseId: asset.warehouseId, qty: 1, assetId: asset.id, memo: reason || '자산에서 복귀',
