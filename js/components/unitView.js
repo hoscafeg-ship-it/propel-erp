@@ -7,10 +7,11 @@ import { findUnit, detailEvents, productOf, phaseLabel, PHASES, daysSince } from
 import { actionFor, runAction, syncConditional, askReason } from './unitActions.js';
 import { lastUndo } from '../services/undoService.js';
 import { allowingNegative } from './stockGuard.js';
+import { compBlockHtml, bindCompBlock } from './compForm.js';
 
 /** 단계 막대: 지나온 단계는 채우고 지금 단계는 강조 */
 function phaseBar(u) {
-  const flow = u.kind === '대여' ? ['inspect', 'repair', 'ready', 'rented'] : ['pickup', 'inspect', 'repair', 'ready', 'done'];
+  const flow = u.kind === '대여' ? ['inspect', 'repairwait', 'repair', 'ready', 'rented'] : ['pickup', 'inspect', 'repairwait', 'repair', 'ready', 'done'];
   const cur = flow.indexOf(u.phase);
   return `<ol class="phase-bar">${flow.map((k, i) => `<li class="${i < cur ? 'past' : ''} ${i === cur ? 'now' : ''}">${escapeHtml(phaseLabel(k))}</li>`).join('')}</ol>`;
 }
@@ -45,6 +46,7 @@ export async function openUnit(input, { mobile = false, onPc = null, onChanged =
       ${phaseBar(u)}
       ${labelNow ? '<div class="uv-labelnow"><div><b>라벨을 붙일 차례입니다</b><div class="td-sub">이 라벨 하나로 검수·수리·판매까지 끝까지 씁니다.</div></div><button type="button" class="btn primary" data-labelnow>라벨 인쇄 (A4)</button></div>' : ''}
       <div class="uv-status"><strong>지금:</strong> ${escapeHtml(u.status)}${u.last ? ` <span class="td-sub">· 마지막 변화 ${escapeHtml(u.last.slice(0, 10))} (${daysSince(u.last)}일 전)</span>` : ''}</div>
+      ${r ? compBlockHtml(r) : ''}
       ${act ? `<div class="uv-act" data-act><h3>여기서 바로: ${escapeHtml(act.title)}</h3>${act.html}
         ${act.key !== 'none' ? '<div class="uv-act-foot"><span class="form-error" data-err></span><button type="button" class="btn primary" data-run>처리하기</button></div>' : ''}</div>` : ''}
       ${u.next.length ? `<div class="uv-next">${u.next.map((n) => `<a class="btn ${act && act.key !== 'none' ? '' : 'primary'}" href="${escapeHtml(n.href)}" data-go>${act && act.key !== 'none' ? 'PC 화면에서 자세히' : escapeHtml(n.label)}</a>`).join('')}${mobile ? '<span class="td-sub">PC 화면으로 넘어갑니다</span>' : ''}</div>` : ''}
@@ -84,6 +86,8 @@ export async function openUnit(input, { mobile = false, onPc = null, onChanged =
       openUnit(u.id, { mobile, onPc, onChanged, onNext });
     } catch (ex) { if (ex.code !== 'cancelled') toast(ex.message, 'error'); }
   });
+  // 택배사 보상 칸: 저장하면 카드를 새 상태로 다시 엶 (보상 신청으로 수리 보류가 풀리는 등)
+  if (r) bindCompBlock(m.body, { onChanged: () => { m.close(); onChanged?.(); openUnit(u.id, { mobile, onPc, onChanged, onNext }); } });
   m.body.querySelector('[data-labelnow]')?.addEventListener('click', async () => { const { printUnitLabels } = await import('./unitLabel.js'); await printUnitLabels([u]); });
   const form = m.body.querySelector('[data-act]');
   if (form && act) {

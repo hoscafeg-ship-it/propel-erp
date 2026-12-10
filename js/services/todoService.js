@@ -4,6 +4,7 @@ import { dateString } from '../utils/formatter.js';
 import { loadUnits, productOf, daysSince } from './unitService.js';
 import { isPreShipped } from './rmaService.js';
 import { stageOf, OPEN as REPAIR_OPEN } from './repairService.js';
+import { compPhotosOf } from './compensationService.js';
 
 export const LEVELS = [['danger', '급함'], ['warn', '처리 대기'], ['info', '참고']];
 const RANK = { danger: 0, warn: 1, info: 2 };
@@ -21,9 +22,20 @@ export async function workItems({ force = false } = {}) {
   const tomorrow = addDays(1);
   const out = [];
   units.forEach((u) => {
-    if (u.phase === 'done' || u.phase === 'ready') return;
     const p = productOf(u);
     const base = { id: u.id, phase: u.phase, kind: u.kind, model: p?.groupId || u.item?.model || u.title || '', days: daysSince(u.last) };
+    // 택배사 보상 (물건 단계와 따로): 신고 기한 · 서류 제출
+    const c = u.comp;
+    if (c?.target && u.rma?.status !== '취소') {
+      const who0 = u.rma?.receiver || '';
+      if (!c.status && c.due) {
+        const left = c.due.left;
+        out.push({ ...base, level: left <= 3 ? 'danger' : 'warn', label: left < 0 ? '택배사 보상 신고 기한 지남' : `택배사 보상 신청 (D-${left})`, who: who0, sub: `기한 ${c.due.due} (${c.due.basis} + 14일) · 신청 전에는 수리·폐기 보류${compPhotosOf(u.rma).length ? '' : ' · 사진 없음'}`, days: Math.max(0, -left) });
+      } else if (c.status === '신청' && ['ready', 'done', 'repair'].includes(u.phase) && !u.repairs.some((x) => x.status === '진행')) {
+        out.push({ ...base, level: 'warn', label: '보상 서류 제출', who: who0, sub: `수리비가 정해졌습니다 · 청구 금액을 넣어 서류 제출${compPhotosOf(u.rma).length ? '' : ' · 사진 없음'}`, days: daysSince(u.rma.compAppliedDate) });
+      }
+    }
+    if (u.phase === 'done' || u.phase === 'ready') return;
     if (u.phase === 'rented') {
       const r = u.rentals.find((x) => x.status === '대여중');
       if (!r?.dueDate) return;
@@ -42,11 +54,14 @@ export async function workItems({ force = false } = {}) {
       out.push({ ...base, level: 'warn', label: '검수 대기', who, sub: `${q?.symptom || '상태 확인'}${base.days ? ` · ${base.days}일째` : ''}` });
       return;
     }
-    if (u.phase === 'repair') {
+    if (u.phase === 'repair' || u.phase === 'repairwait') {
       const s = u.repairs.find((x) => REPAIR_OPEN.includes(x.status));
       const st = s ? stageOf(s) : null;
+      // 보상 신청 전이라 막힌 수리는 위의 "택배사 보상 신청" 한 줄로 충분
+      if (u.comp?.hold && st && st.key === 3) return;
       const level = st && (st.late || st.key === 1) ? 'danger' : 'warn';
-      out.push({ ...base, level, label: st ? `수리 · ${st.label}` : u.status, who, sub: `${s?.symptom || ''}${base.days ? `${s?.symptom ? ' · ' : ''}${base.days}일째` : ''}` });
+      const label = !st ? u.status : st.key === 3 && st.arrived ? '부품 도착 · 수리 시작' : st.key === 4 ? '수리 완료 · 판매 등록' : st.label;
+      out.push({ ...base, level, label, who, sub: `${s?.symptom || ''}${base.days ? `${s?.symptom ? ' · ' : ''}${base.days}일째` : ''}` });
     }
   });
   return out.sort((a, b) => RANK[a.level] - RANK[b.level] || b.days - a.days || String(a.id).localeCompare(String(b.id)));

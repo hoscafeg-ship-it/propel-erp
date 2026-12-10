@@ -6,6 +6,7 @@ import { codeName } from '../services/dbService.js';
 import { state } from '../core/state.js';
 import { loadBarcode } from './labelPrint.js';
 import { productOf, unitUrl, phaseLabel, loadUnits } from '../services/unitService.js';
+import { compInfo, compDue, isDamage } from '../services/compensationService.js';
 import { openModal, toast } from './modal.js';
 import qrcode from '../vendor/qrcode.js';
 
@@ -52,6 +53,18 @@ function infoRows(u, p) {
   ].join('') : '';
 }
 
+/** 파손 건: 택배사 보상 안내 (신청 전이면 "수리·폐기 금지"를 크게) */
+function damageBox(r) {
+  const c = compInfo(r);
+  const due = compDue(r);
+  if (c.hold) {
+    return `<div class="ul-dmg hold"><div class="ul-dmg-t">파손 · 택배사 보상 신청 전 — 수리·폐기 금지 (보관)</div>
+      <div>신고 기한 <b>${e(due?.due || '')}</b>${due ? ` (${e(due.basis)} + 14일)` : ''} · 택배사 ${blank} 사고번호 ${blank}</div></div>`;
+  }
+  return `<div class="ul-dmg"><div class="ul-dmg-t">파손 · 택배사 보상: ${e(c.label)}</div>
+    <div>택배사 <b>${e(r.compCarrier || '')}</b>${r.compAccidentNo ? ` · 사고번호 <b>${e(r.compAccidentNo)}</b>` : ''}${r.compAppliedDate ? ` · 신청 ${e(r.compAppliedDate)}` : ''}</div></div>`;
+}
+
 function labelHtml(u) {
   const p = productOf(u);
   const model = p?.groupId || u.item?.model || '';
@@ -74,6 +87,7 @@ function labelHtml(u) {
     <div class="ul-now">출력할 때 단계: <b>${e(phaseLabel(u.phase))}</b>${u.status && u.status !== phaseLabel(u.phase) ? ` · ${e(u.status.replace(new RegExp(`^${phaseLabel(u.phase)}\\s*·?\\s*`), ''))}` : ''}<span>출력 ${dateString()}</span></div>
     <div class="ul-info">${infoRows(u, p)}</div>
     ${r ? `<div class="ul-box"><div class="ul-k">상세사유</div><div class="ul-reason">${e(r.reason || '–')}</div>${r.reasonEn ? `<div class="ul-en">${e(r.reasonEn)}</div>` : ''}</div>` : ''}
+    ${r && isDamage(r) ? damageBox(r) : ''}
     <div class="ul-memo"><div class="ul-k">${u.kind === '대여' ? '점검·반납 메모' : '검수·수리 메모'} (손으로 적는 칸)</div><div class="ul-lines"></div></div>
   </section>`;
 }
@@ -112,6 +126,10 @@ export async function printUnitLabels(units) {
     #print-area .ul-box { border: 1.5px solid #000; padding: 3mm; }
     #print-area .ul-reason { font-size: 16pt; font-weight: 600; white-space: pre-wrap; margin-top: 1mm; }
     #print-area .ul-en { font-size: 12pt; font-style: italic; margin-top: 1.5mm; }
+    #print-area .ul-dmg { border: 2px solid #000; padding: 2.5mm 3mm; font-size: 13pt; }
+    #print-area .ul-dmg.hold { border-width: 3.5px; }
+    #print-area .ul-dmg-t { font-size: 17pt; font-weight: 900; margin-bottom: 1mm; }
+    #print-area .ul-dmg .ul-blank { width: 34mm; }
     #print-area .ul-memo { flex: 1; min-height: 30mm; border: 1.5px dashed #000; padding: 3mm; display: flex; flex-direction: column; }
     #print-area .ul-lines { flex: 1; margin-top: 2mm; background: repeating-linear-gradient(transparent 0 9.6mm, #777 9.6mm 10mm); -webkit-print-color-adjust: exact; print-color-adjust: exact; }`;
   const area = document.createElement('div');

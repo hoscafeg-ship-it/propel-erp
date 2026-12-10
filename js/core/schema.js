@@ -128,6 +128,11 @@ export const COLUMNS = {
     c('claimTo', '청구처'), c('claimAmount', '청구금액', 'int'), c('claimStatus', '청구상태'), c('claimDate', '청구일'),
     c('settledAmount', '입금금액', 'int'), c('settledDate', '입금일'), c('claimMemo', '청구메모'),
     c('serialNo', '시리얼번호'),
+    // 택배사 파손 보상 (물건 처리와 따로 진행: 신청 → 서류 제출 → 결과). 출고일은 보상 신고 기한(고객 수령 후 14일) 계산용
+    c('outDate', '출고일'), c('compStatus', '보상상태'), c('compCarrier', '보상택배사'), c('compTrackingNo', '보상송장번호'),
+    c('compAccidentNo', '사고접수번호'), c('compReceivedDate', '고객수령일'), c('compAppliedDate', '보상신청일'), c('compDocsDate', '서류제출일'),
+    c('compAmount', '보상신청금액', 'int'), c('compResultDate', '보상결과일'), c('compApproved', '보상승인금액', 'int'), c('compMemo', '보상메모'),
+    c('compPhotos', '파손사진'),
   ],
   // 반품·교환 한 건의 운임 한 줄 (출고·회수·재출고·기타)과 영수증 파일(구글 드라이브)
   [SHEET.RMA_FREIGHT]: [
@@ -159,6 +164,8 @@ export const COLUMNS = {
     c('repairer', '수리자'), c('content', '수리내용'), c('repairedDate', '수리완료일'), c('partsCost', '부품비', 'int'),
     c('result', '판매처리'), c('resultTxnId', '결과거래ID'), c('resultAssetId', '결과자산ID'), c('doneDate', '완료일'),
     c('memo', '메모'), ...AUDIT,
+    // 추가 (맨 뒤에만): 진단 때 부품이 필요한지(Y/N), 수리 공임(보상 청구액 계산용)
+    c('partsNeed', '부품필요'), c('laborCost', '공임', 'int'),
   ],
   // 수리에 드는 부품 한 줄. 조달: 발주(새로 주문) / 재고(이미 있는 부품 제품을 꺼내 씀 → 수리 완료 때 재고에서 출고)
   [SHEET.REPAIR_PARTS]: [

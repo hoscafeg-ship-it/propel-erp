@@ -41,7 +41,7 @@ async function closeResultAssets(ids, reason, label) {
   for (const id of ids) {
     const a = assets.find((x) => x.id === id);
     if (!a) continue;
-    if (a.state === '종료' && a.closeReason === '폐기') continue; // 폐기 판정은 자산도 이미 종료 상태
+    if (a.state === '종료' && ['폐기', '택배사 인계'].includes(a.closeReason)) continue; // 폐기·택배사 인계는 자산도 이미 종료 상태
     if (a.state !== '보유') throw new ApiError('validation', `자산 ${id}이(가) 이미 ${a.closeReason || '처리'}되어 되돌릴 수 없습니다. 자산 화면에서 먼저 되돌려 주세요.`);
     await updateAssetInLock(id, { state: '종료', closedAt: nowString(), closeReason: label }, label, reason);
   }
@@ -130,7 +130,7 @@ export async function undoRepairComplete(repair, reason, { allowNegative = false
     if (r.version !== r0.version) throw new ApiError('conflict', '다른 사용자가 먼저 이 수리 건을 바꿨습니다. 새로고침해 주세요.');
     const parts = (await table.read(SHEET.REPAIR_PARTS)).filter((p) => p.repairId === r.id && p.state === '사용' && p.useTxnId === useTxn && useTxn);
     for (const p of parts) await table.writeRow(SHEET.REPAIR_PARTS, p._row, bump(p, { state: '재고', useTxnId: '' }));
-    const next = bump(r, { status: '진행', repairedDate: '', partsCost: 0, memo: note(r.memo, `수리 완료 되돌림: ${reason}`) });
+    const next = bump(r, { status: '진행', repairedDate: '', partsCost: 0, laborCost: 0, memo: note(r.memo, `수리 완료 되돌림: ${reason}`) });
     await table.writeRow(SHEET.REPAIRS, r._row, next);
     return next;
   });

@@ -1,5 +1,7 @@
 // 수리: 반품 불량·파손·기타(검수에서 "수리 진행" 판정)와 대여 장비 고장을 고쳐서 다시 파는 과정.
-//   진단 → 부품 발주 → 부품 도착 → 수리 완료 → 판매 등록 (언제든 "수리 불가"로 폐기·부품용 처리)
+//   진단(부품 필요/필요 없음) → [수리 대기: 부품 발주 → 부품 도착] → 수리 진행 → 수리 완료 → 판매 등록(새상품·리퍼·중고·전시)
+//   언제든 "수리 불가"로 부품용·폐기·택배사 인계
+//   파손 건은 택배사 보상을 신청(또는 보상 안 함)한 뒤에만 수리 완료·수리 불가 처리 (compensationService)
 // 단계는 상태 열(진행·수리완료·완료·수리불가)과 부품 줄 상태로 정합니다(stageOf).
 // 재고: 수리 중인 물건은 재고에 없습니다(불량 입고는 재고에 넣지 않음). 판매 등록 때 정상 → 일반재고 입고,
 //   리퍼 → 자산(리퍼), 폐기·부품용 → 자산 기록. 부품 중 "재고 사용" 줄은 수리 완료 때 그 부품 제품을 재고에서 출고.
@@ -12,17 +14,20 @@ import { commitInLock } from './transactionService.js';
 import { registerAssetsInLock, updateAssetInLock } from './assetService.js';
 import { nowString, dateString } from '../utils/formatter.js';
 import { formatSeqId } from '../utils/idGenerator.js';
+import { compHold, assertNotHeld } from './compensationService.js';
 
 const who = () => state.user?.email || '';
 export const OPEN = ['진행', '수리완료'];
 export const STAGES = ['진단', '부품 발주', '부품 도착', '수리 완료', '판매 등록'];
 export const PART_STATES = { NEED: '발주필요', ORDERED: '발주', ARRIVED: '도착', STOCK: '재고', USED: '사용', CANCELLED: '취소' };
 /** 판매 등록(수리 완료 뒤) */
-export const SALE_RESULTS = [['정상', '정상 제품으로 판매 (일반재고 입고)'], ['REFURB', '리퍼로 판매 (자산관리 리퍼)']];
+export const SALE_RESULTS = [['정상', '새상품으로 판매 (일반재고 입고)'], ['REFURB', '리퍼로 판매 (자산 · 리퍼)'], ['USED', '중고로 판매 (자산 · 중고)'], ['DISPLAY', '전시로 판매 (자산 · 전시)']];
 export const RENTAL_SALE_RESULTS = [['대여가능', '다시 대여 (장비 상태 정상)']];
 /** 수리 불가 (어느 단계에서나) */
-export const GIVEUP_RESULTS = [['부품용', '부품용으로 보관 (자산관리 기타)'], ['폐기', '폐기']];
-export const resultLabel = (r) => ({ 정상: '정상 재고', REFURB: '리퍼', 대여가능: '대여 복귀', 부품용: '부품용', 폐기: '폐기' }[r] || r || '');
+export const GIVEUP_RESULTS = [['부품용', '부품용으로 보관 (자산관리 기타)'], ['폐기', '폐기'], ['택배사인계', '택배사에 넘김 (전액 보상 · 재고에 안 잡힘)']];
+export const resultLabel = (r) => ({ 정상: '새상품 재고', REFURB: '리퍼', USED: '중고', DISPLAY: '전시', 대여가능: '대여 복귀', 부품용: '부품용', 폐기: '폐기', 택배사인계: '택배사 인계' }[r] || r || '');
+/** 파손 반품에서 온 수리인데 아직 택배사 보상을 신청하지 않음 → 수리 완료·폐기 보류 */
+export const repairHold = (r) => r?.sourceType === '반품교환' && compHold((state.rma || []).find((x) => x.id === r.sourceId));
 
 export async function loadRepairs(force = false) {
   if (!state.repairs || !state.repairParts || force) {
@@ -34,16 +39,25 @@ export async function loadRepairs(force = false) {
 export const partsOf = (repairId) => (state.repairParts || []).filter((p) => p.repairId === repairId && p.state !== PART_STATES.CANCELLED);
 const isLate = (p) => p.state === PART_STATES.ORDERED && p.eta && p.eta < dateString();
 
-/** 지금 단계: { key: 0~4(STAGES 위치) | 'done' | 'giveup', label, late: 늦은 부품 수 } */
+/**
+ * 지금 단계: { key: 0~4(STAGES 위치) | 'done' | 'giveup', label, late: 늦은 부품 수, wait: 수리 대기(부품·진단)인지, arrived: 도착한 부품 수 }
+ *   0 진단(부품 필요한지) · 1 수리 대기 · 부품 발주 필요 · 2 수리 대기 · 부품 도착 대기 · 3 수리 진행 · 4 판매 등록 대기
+ */
 export function stageOf(r, parts = partsOf(r.id)) {
   if (r.status === '완료') return { key: 'done', label: `완료 · ${resultLabel(r.result)}`, late: 0 };
   if (r.status === '수리불가') return { key: 'giveup', label: `수리 불가 · ${resultLabel(r.result)}`, late: 0 };
   if (r.status === '수리완료') return { key: 4, label: '판매 등록 대기', late: 0 };
   const late = parts.filter(isLate).length;
-  if (!r.diagnosis && !parts.length) return { key: 0, label: '진단', late };
-  if (parts.some((p) => p.state === PART_STATES.NEED)) return { key: 1, label: '부품 발주 필요', late };
-  if (parts.some((p) => p.state === PART_STATES.ORDERED)) return { key: 2, label: late ? `부품 도착 대기 · 지연 ${late}` : '부품 도착 대기', late };
-  return { key: 3, label: '수리 중', late };
+  const arrived = parts.filter((p) => p.state === PART_STATES.ARRIVED).length;
+  if (!r.diagnosis && !parts.length && !r.partsNeed) return { key: 0, label: '진단 · 부품이 필요한지 정하기', late, wait: true };
+  if (r.partsNeed === 'Y' && !parts.length) return { key: 1, label: '수리 대기 · 필요한 부품 적기', late, wait: true };
+  if (parts.some((p) => p.state === PART_STATES.NEED)) return { key: 1, label: '수리 대기 · 부품 발주 필요', late, wait: true };
+  const ordered = parts.filter((p) => p.state === PART_STATES.ORDERED);
+  if (ordered.length) {
+    const eta = ordered.map((p) => p.eta).filter(Boolean).sort().pop();
+    return { key: 2, label: late ? `수리 대기 · 부품 도착 지연 ${late}` : `수리 대기 · 부품 도착 기다림${eta ? ` (예정 ${eta.slice(5).replace('-', '/')})` : ''}`, late, wait: true };
+  }
+  return { key: 3, label: arrived ? '수리 진행 · 부품 도착' : '수리 진행', late, arrived };
 }
 export const repairDays = (r) => Math.max(0, Math.floor((Date.now() - new Date(`${r.acceptDate || r.createdAt.slice(0, 10)}T00:00:00`).getTime()) / 864e5));
 
@@ -124,9 +138,14 @@ async function saveRepair(r, label, fn) {
   return saved;
 }
 
-/** 진단(원인·확인 내용) 저장 */
-export function saveDiagnosis(r, diagnosis) {
-  return saveRepair(r, '진단 저장', async () => ({ diagnosis: String(diagnosis || '').trim().slice(0, 500) }));
+/** 진단(원인·확인 내용) 저장. partsNeed: 'Y' 부품 필요 → 수리 대기 / 'N' 필요 없음 → 바로 수리 진행 / undefined 그대로 */
+export function saveDiagnosis(r, diagnosis, { partsNeed } = {}) {
+  return saveRepair(r, '진단 저장', async (cur) => {
+    if (partsNeed !== undefined && !['Y', 'N', ''].includes(partsNeed)) throw new ApiError('validation', '부품이 필요한지 골라 주세요.');
+    const text = String(diagnosis ?? cur.diagnosis ?? '').trim().slice(0, 500);
+    if (partsNeed === 'N' && !text) throw new ApiError('validation', '부품 없이 고칠 수 있으면 원인(진단)을 한 줄 적어 주세요.');
+    return { diagnosis: text, ...(partsNeed !== undefined ? { partsNeed } : {}) };
+  });
 }
 
 /** 부품 추가. procure '발주'면 발주필요 상태로, '재고'면 수리 완료 때 그 부품 제품을 재고에서 출고 */
@@ -197,11 +216,13 @@ export async function updateParts(r, parts, action, data = {}) {
 /**
  * 수리 완료: 발주한 부품이 모두 도착해야 함. "재고 사용" 부품은 이때 재고에서 출고(OUT_ETC, 업무번호 = 수리ID)
  */
-export async function completeRepair(r, { repairer, content, repairedDate, allowNegative = false }) {
+export async function completeRepair(r, { repairer, content, repairedDate, laborCost = 0, allowNegative = false }) {
   if (!String(content || '').trim()) throw new ApiError('validation', '수리 내용을 적어 주세요 (무엇을 고쳤는지).');
+  const labor = Math.max(0, Math.floor(Number(String(laborCost ?? '').replace(/[,\s원]/g, '')) || 0));
   const saved = await withLock('수리 완료', async () => {
     const cur = await freshRow(SHEET.REPAIRS, r, '수리 건');
     if (cur.status !== '진행') throw new ApiError('validation', '이미 수리를 마친 건입니다.');
+    if (cur.sourceType === '반품교환') { const rma = (await table.read(SHEET.RMA)).find((x) => x.id === cur.sourceId); if (rma) assertNotHeld(rma, '수리 완료'); }
     const all = (await table.read(SHEET.REPAIR_PARTS)).filter((p) => p.repairId === cur.id && p.state !== PART_STATES.CANCELLED);
     const waiting = all.filter((p) => [PART_STATES.NEED, PART_STATES.ORDERED].includes(p.state));
     if (waiting.length) throw new ApiError('validation', `아직 도착하지 않은 부품이 있습니다: ${waiting.map((p) => `${p.name}(${p.state})`).join(', ')}. 도착 처리하거나, 쓰지 않으면 줄을 빼 주세요.`);
@@ -215,7 +236,7 @@ export async function completeRepair(r, { repairer, content, repairedDate, allow
       for (const p of stock) await table.writeRow(SHEET.REPAIR_PARTS, p._row, bump(p, { state: PART_STATES.USED, useTxnId: txnId }));
     }
     const cost = all.reduce((a, p) => a + (p.unitCost || 0) * (p.qty || 0), 0);
-    const next = bump(cur, { status: '수리완료', repairer: String(repairer || '').trim() || who(), content: String(content).trim().slice(0, 500), repairedDate: repairedDate || dateString(), partsCost: cost });
+    const next = bump(cur, { status: '수리완료', repairer: String(repairer || '').trim() || who(), content: String(content).trim().slice(0, 500), repairedDate: repairedDate || dateString(), partsCost: cost, laborCost: labor });
     await table.writeRow(SHEET.REPAIRS, cur._row, next);
     return { next, txnId };
   });
@@ -235,11 +256,14 @@ export async function finishRepair(r, { result, warehouseId, memo = '' }) {
   const sale = (rental ? RENTAL_SALE_RESULTS : SALE_RESULTS).map(([k]) => k);
   const giveup = GIVEUP_RESULTS.map(([k]) => k);
   if (![...sale, ...giveup].includes(result)) throw new ApiError('validation', '처리 방법을 선택해 주세요.');
-  if (rental && result === '부품용') throw new ApiError('validation', '대여 장비는 폐기로 처리해 주세요.');
+  if (rental && ['부품용', '택배사인계'].includes(result)) throw new ApiError('validation', '대여 장비는 폐기로 처리해 주세요.');
   const saved = await withLock(giveup.includes(result) ? '수리 불가' : '판매 등록', async () => {
     const cur = await freshRow(SHEET.REPAIRS, r, '수리 건');
     if (!OPEN.includes(cur.status)) throw new ApiError('validation', '이미 끝난 수리 건입니다.');
     if (sale.includes(result) && cur.status !== '수리완료') throw new ApiError('validation', '수리 완료를 먼저 기록해 주세요.');
+    let rmaRow = null;
+    if (!rental && cur.sourceType === '반품교환') rmaRow = (await table.read(SHEET.RMA)).find((x) => x.id === cur.sourceId) || null;
+    if (rmaRow && giveup.includes(result)) assertNotHeld(rmaRow, resultLabel(result));
     const wh = warehouseId || cur.warehouseId;
     const patch = { status: sale.includes(result) ? '완료' : '수리불가', result, doneDate: dateString(), memo: [cur.memo, memo].filter(Boolean).join(' / ').slice(0, 300) };
     let note = '';
@@ -248,20 +272,21 @@ export async function finishRepair(r, { result, warehouseId, memo = '' }) {
       await updateRentalItemInLock(cur.itemCode, { condition: result === '대여가능' ? '정상' : '폐기' }, '수리', `수리 ${cur.id}: ${resultLabel(result)}${memo ? ` · ${memo}` : ''}`);
       patch.resultAssetId = cur.itemCode;
     } else if (result === '정상') {
-      const rma = (await table.read(SHEET.RMA)).find((x) => x.id === cur.sourceId);
+      const rma = rmaRow;
       const res = await commitInLock([{
         type: rma?.type === '교환' ? 'IN_EXCHANGE' : 'IN_RETURN', productId: cur.productId, warehouseId: wh, qty: 1,
         companyCode: rma?.companyCode || '', taskNo: cur.id, refNo: rma?.orderNo || '', memo: `수리 완료 입고 ${cur.id}`,
       }], { memo: `수리 완료 입고 ${cur.id}` }, { allowInactive: true });
       patch.resultTxnId = res.txnId; patch.warehouseId = wh;
-      note = `수리 ${cur.id} 완료 → 정상 재고(${state.warehouses.find((w) => w.id === wh)?.name || wh})`;
+      note = `수리 ${cur.id} 완료 → 새상품 재고(${state.warehouses.find((w) => w.id === wh)?.name || wh})`;
     } else {
-      const status = result === 'REFURB' ? 'REFURB' : result === '폐기' ? 'DISPOSED' : 'ETC';
+      const status = ['REFURB', 'USED', 'DISPLAY'].includes(result) ? result : result === '폐기' ? 'DISPOSED' : 'ETC';
       const [asset] = await registerAssetsInLock({
         productId: cur.productId, warehouseId: wh, status, qty: 1, source: 'REPAIR', sourceRef: cur.id,
-        identifier: `${cur.sourceId} 수리 ${cur.id}${result === '부품용' ? ' 부품용' : ''}`, reason: memo || cur.content || cur.symptom,
+        identifier: `${cur.sourceId} 수리 ${cur.id}${result === '부품용' ? ' 부품용' : result === '택배사인계' ? ' 택배사 인계' : ''}`, reason: memo || cur.content || cur.symptom,
       });
       if (result === '폐기') await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '폐기' }, '폐기 종료', memo);
+      if (result === '택배사인계') await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '택배사 인계' }, '택배사 인계', memo);
       patch.resultAssetId = asset.id; patch.warehouseId = wh;
       note = `수리 ${cur.id} → ${resultLabel(result)} (자산 ${asset.id})`;
     }

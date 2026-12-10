@@ -99,8 +99,11 @@ async function run() {
   const q = u.insps.find((x) => x.status === '대기');
   await rmaSvc.resolveInspection(q, { result: 'REPAIR', warehouseId: wh, memo: '점검' });
   u = await findUnit(r.id, { force: true });
-  check('검수 수리 진행 → 수리 중', u?.phase === 'repair', u?.phase);
+  check('검수 수리 진행 → 수리 대기 (진단 전)', u?.phase === 'repairwait', u?.phase);
   check('검수번호로 찍어도 같은 물건', (await findUnit(q.id))?.id === r.id);
+  await repSvc.saveDiagnosis(u.repairs[0], '점검 진단', { partsNeed: 'N' });
+  u = await findUnit(r.id, { force: true });
+  check('진단 "부품 필요 없음" → 수리 진행', u?.phase === 'repair', `${u?.phase} ${u?.status}`);
   const s = u.repairs[0];
   await repSvc.completeRepair(s, { content: '점검 수리' });
   u = await findUnit(r.id, { force: true });
@@ -139,6 +142,7 @@ async function run() {
   await todoTests();
   await navTests();
   await dictionaryTests();
+  await damageTests();
   await integrityTests();
 }
 
@@ -774,7 +778,7 @@ async function todoTests() {
   const q = (await R.loadInspections(true)).find((x) => x.sourceId === r.id && x.status === '대기');
   await R.resolveInspection(q, { result: 'REPAIR', warehouseId: wh });
   t = await find(r.id);
-  check('수리 판정 → "수리 · 진단"', /^수리 · /.test(t?.label || ''), t?.label);
+  check('수리 판정 → "진단 · 부품이 필요한지 정하기"', /^진단/.test(t?.label || ''), t?.label);
   // 대여: 반납 지남(급함) · 내일 반납(참고)
   const { dateString } = await import('../utils/formatter.js'); // 한국 날짜 기준 (UTC로 만들면 새벽에 하루 어긋남)
   const d = (n) => { const x = new Date(); x.setDate(x.getDate() + n); return dateString(x); };
@@ -924,6 +928,152 @@ async function dictionaryTests() {
   const ms = Math.round(performance.now() - t0);
   state.dictionary = keepD; D.invalidateIndex();
   check('사전 5천 줄에서 주문 1천 줄 찾기 → 1초 안', hit === 1000 && ms < 1000, `${ms}ms, 찾음 ${hit}`);
+}
+
+async function damageTests() {
+  section('19. 파손 → 택배사 보상 · 수리 대기/진행 · 판매 등급');
+  const R = await import('../services/rmaService.js');
+  const S = await import('../services/repairService.js');
+  const C = await import('../services/compensationService.js');
+  const F = await import('../services/freightService.js');
+  const { findUnit } = await import('../services/unitService.js');
+  const { workItems } = await import('../services/todoService.js');
+  const { stockByProduct } = await import('../services/inventoryService.js');
+  const { dateString } = await import('../utils/formatter.js');
+  const wh = state.warehouses.find((w) => w.active !== 'N').id;
+  const p = state.products.filter((x) => x.active !== 'N')[15];
+  const tag = String(Date.now()).slice(-5);
+  const d = (n) => { const x = new Date(); x.setDate(x.getDate() + n); return dateString(x); };
+  const plus = (day, n) => { const x = new Date(`${day}T00:00:00`); x.setDate(x.getDate() + n); return dateString(x); };
+  const fresh = async (id) => (await R.loadRma(true)).find((x) => x.id === id);
+  const held = (e) => e && /택배사 보상을 먼저/.test(e.message);
+
+  // 주문에서 접수하면 출고일을 기억 → 신고 기한 = 출고일 + 14일
+  const { searchOrders } = await import('../services/orderService.js');
+  const o = (await searchOrders({ from: d(-30) })).find((x) => x.status === '출고' && x.qty - (x.returnedQty || 0) > 0);
+  if (o) {
+    const ro = await R.createRma({ orderId: o.id, type: '반품', qty: 1, reasonCode: 'RR05', reason: '파손 점검' });
+    check('주문에서 접수한 파손 건: 출고일 기억 → 신고 기한 = 출고일 + 14일', ro.outDate === o.bizDate && C.compDue(ro)?.due === plus(o.bizDate, 14) && C.compDue(ro).basis === '출고일', `${ro.outDate} / ${JSON.stringify(C.compDue(ro))}`);
+    await R.cancelRma(ro, '점검 끝');
+  }
+
+  const r = await R.createRma({ type: '교환', qty: 1, companyCode: 'CO01', productId: p.id, productName: p.name, receiver: `파손손님${tag}`, reasonCode: 'RR05', reason: '배송 중 손잡이 깨짐' });
+  let rr = await fresh(r.id);
+  check('파손 접수 → 보상 신청 전 · 수리·폐기 보류', C.compHold(rr) && C.compInfo(rr).status === '' && C.compInfo(rr).target);
+  rr = await C.editCompDetails(rr, { receivedDate: d(-10) });
+  let i = C.compInfo(rr);
+  check('고객 수령일을 넣으면 그 날 + 14일이 기한 (D-4)', i.due?.due === d(4) && i.due.left === 4 && i.due.basis === '고객 수령일', JSON.stringify(i.due));
+  let t = (await workItems({ force: true })).find((x) => x.id === r.id && /보상/.test(x.label));
+  check('할 일: "택배사 보상 신청 (D-4)"', t?.label === '택배사 보상 신청 (D-4)' && t.level === 'warn', JSON.stringify(t));
+  await R.receiveRma(rr, { warehouseId: wh, condition: '불량', symptom: '손잡이 깨짐' });
+  const q = (await R.loadInspections(true)).find((x) => x.sourceId === r.id && x.status === '대기');
+  check('보상 신청 전 검수 "폐기" → 막힘', held(await throwsAsync(() => R.resolveInspection(q, { result: 'DISPOSED', warehouseId: wh }))));
+  check('보상 신청 전 "택배사에 넘김" → 막힘', held(await throwsAsync(() => R.resolveInspection(q, { result: '택배사인계', warehouseId: wh }))));
+  await R.resolveInspection(q, { result: 'REPAIR', warehouseId: wh, memo: '수리' });
+  let u = await findUnit(r.id, { force: true });
+  check('검수 수리 진행 → 수리 대기 (진단)', u.phase === 'repairwait' && /진단/.test(u.status), `${u.phase} ${u.status}`);
+  await S.saveDiagnosis(u.repairs[0], '손잡이 파손', { partsNeed: 'Y' });
+  u = await findUnit(r.id, { force: true });
+  check('부품 필요 → 수리 대기 · 필요한 부품 적기', u.phase === 'repairwait' && S.stageOf(u.repairs[0]).key === 1, u.status);
+  await S.addPart(u.repairs[0], { name: '손잡이 ASSY', qty: 1, procure: '발주', unitCost: 12000 });
+  u = await findUnit(r.id, { force: true });
+  await S.updateParts(u.repairs[0], S.partsOf(u.repairs[0].id), 'order', { supplier: '제조사', eta: d(3) });
+  u = await findUnit(r.id, { force: true });
+  check('부품 발주 → 수리 대기 · 부품 도착 기다림 (예정일)', u.phase === 'repairwait' && /도착 기다림/.test(u.status), u.status);
+  await S.updateParts(u.repairs[0], S.partsOf(u.repairs[0].id), 'arrive', {});
+  u = await findUnit(r.id, { force: true });
+  check('부품 도착해도 보상 신청 전이면 수리 대기 (보류)', u.phase === 'repairwait' && /보상 신청 먼저/.test(u.status), `${u.phase} ${u.status}`);
+  check('보상 신청 전 수리 완료 → 막힘', held(await throwsAsync(() => S.completeRepair(u.repairs[0], { content: '손잡이 교체' }))));
+  check('보상 신청 전 수리 불가(폐기) → 막힘', held(await throwsAsync(() => S.finishRepair(u.repairs[0], { result: '폐기', warehouseId: wh }))));
+  rr = await fresh(r.id);
+  const noCarrier = await throwsAsync(() => C.applyComp(rr, {}));
+  check('택배사 없이 신청 → 알아듣게 거절', noCarrier && /택배사/.test(noCarrier.message), noCarrier?.message);
+  rr = await C.applyComp(rr, { carrier: 'CJ대한통운', trackingNo: '1234 5678 9012', accidentNo: 'A-77' });
+  check('보상 신청 → 보류 풀림 · 송장 띄어쓰기 정리', !C.compHold(rr) && rr.compStatus === '신청' && rr.compTrackingNo === '123456789012' && rr.compAppliedDate === d(0));
+  u = await findUnit(r.id, { force: true });
+  check('보상 신청 뒤 → 수리 진행 · 부품 도착', u.phase === 'repair' && /부품 도착/.test(u.status), `${u.phase} ${u.status}`);
+  t = (await workItems()).find((x) => x.id === r.id);
+  check('할 일: "부품 도착 · 수리 시작"', t?.label === '부품 도착 · 수리 시작', JSON.stringify(t));
+  const s1 = await S.completeRepair(u.repairs[0], { content: '손잡이 교체', laborCost: '20,000' });
+  check('수리 완료: 부품비 12,000 · 공임 20,000', s1.partsCost === 12000 && s1.laborCost === 20000, `${s1.partsCost} ${s1.laborCost}`);
+  await F.loadFreight(true);
+  await F.saveFreight(rr, { kind: '회수', amount: '4,000' });
+  await S.loadRepairs(true); await R.loadInspections(true);
+  const sug = C.suggestAmount(await fresh(r.id));
+  check('청구 금액 제안 = 부품비 + 공임 + 운임 (36,000)', sug.total === 36000 && sug.repaired, JSON.stringify(sug));
+  t = (await workItems({ force: true })).find((x) => x.id === r.id && /서류/.test(x.label));
+  check('수리 끝 + 신청함 → 할 일 "보상 서류 제출"', !!t, JSON.stringify((await workItems()).filter((x) => x.id === r.id)));
+  rr = await fresh(r.id);
+  const noAmt = await throwsAsync(() => C.submitDocs(rr, {}));
+  check('청구 금액 없이 서류 제출 → 거절', noAmt && /청구 금액/.test(noAmt.message));
+  rr = await C.submitDocs(rr, { amount: sug.total, memo: '사진 3장, 부품 영수증' });
+  check('서류 제출 → 결과 기다림', C.compInfo(rr).step === 2 && rr.compAmount === 36000 && rr.compDocsDate === d(0));
+  const noWhy = await throwsAsync(() => C.recordResult(rr, { result: '반려' }));
+  check('반려는 이유가 있어야 함', noWhy && /반려 이유/.test(noWhy.message));
+  rr = await C.recordResult(rr, { result: '부분승인', approved: '30,000' });
+  check('부분 승인 30,000원 기록 → 보상 끝 (입금 확인 단계 없음)', rr.compStatus === '부분승인' && rr.compApproved === 30000 && C.compInfo(rr).done);
+  check('손실 = 수리비 + 운임 − 승인 (6,000)', C.compLoss(rr).loss === 6000, JSON.stringify(C.compLoss(rr)));
+  u = await findUnit(r.id, { force: true });
+  await S.finishRepair(u.repairs[0], { result: 'USED', warehouseId: wh });
+  u = await findUnit(r.id, { force: true });
+  check('판매 등록 "중고" → 자산 중고로 잡힘 (판매·대여 가능)', u.phase === 'ready' && u.assets.some((a) => a.status === 'USED' && a.state === '보유'), `${u.phase} ${u.assets.map((a) => a.status).join()}`);
+  check('같은 라벨 이력에 보상 신청 · 서류 제출 · 부분 승인', ['택배사 보상 신청', '보상 서류 제출', '보상 부분 승인'].every((w) => u.events.some((e) => e.what === w)), u.events.map((e) => e.what).join(', '));
+  const st = C.compStats([rr]);
+  check('택배사별 합계 (건수·승인 금액·손실)', st[0]?.carrier === 'CJ대한통운' && st[0].approved === 30000 && st[0].approvedN === 1 && st[0].loss === 6000, JSON.stringify(st));
+  const wb = C.compWorkbook([rr]);
+  check('엑셀: 보상 목록 · 택배사별 · 제품별 파손 3장', wb.length === 3 && wb[0].rows[0][0] === r.id && wb[1].rows.length === 1);
+  rr = await C.stepBackComp(await fresh(r.id), '금액 잘못 적음'); // 판매 등록이 반품 건의 "제품처리" 칸을 바꿨으므로 새로 읽어서
+  check('한 단계 되돌리기: 부분 승인 → 서류 제출', rr.compStatus === '서류제출' && !rr.compApproved);
+
+  // 보상 안 함 → 보류 풀림, 고친 뒤 새상품 판매 허용
+  const r2 = await R.createRma({ type: '반품', qty: 1, companyCode: 'CO01', productId: p.id, productName: p.name, receiver: `파손손님2${tag}`, reasonCode: 'RR05', reason: '모서리 찍힘' });
+  await R.receiveRma(r2, { warehouseId: wh, condition: '불량', symptom: '모서리' });
+  await R.resolveInspection((await R.loadInspections(true)).find((x) => x.sourceId === r2.id && x.status === '대기'), { result: 'REPAIR', warehouseId: wh });
+  let u2 = await findUnit(r2.id, { force: true });
+  await S.saveDiagnosis(u2.repairs[0], '외관만 정리', { partsNeed: 'N' });
+  u2 = await findUnit(r2.id, { force: true });
+  check('부품 필요 없음이어도 보상 신청 전이면 수리 대기', u2.phase === 'repairwait', `${u2.phase} ${u2.status}`);
+  const noReason = await throwsAsync(() => C.declineComp(u2.rma, ''));
+  check('"보상 안 함"은 이유가 있어야 함', noReason && /이유/.test(noReason.message));
+  await C.declineComp(await fresh(r2.id), '금액이 작음');
+  u2 = await findUnit(r2.id, { force: true });
+  check('보상 안 함 → 보류 풀림, 수리 진행', u2.phase === 'repair' && !u2.comp.hold, `${u2.phase} ${u2.status}`);
+  const qty = () => stockByProduct().get(p.id)?.byWarehouse?.[wh] || 0;
+  const before = qty();
+  const s2 = await S.completeRepair(u2.repairs[0], { content: '외관 정리' });
+  await S.finishRepair(s2, { result: '정상', warehouseId: wh });
+  check('고친 뒤 "새상품"으로 판매 등록 → 일반재고 +1', qty() === before + 1, `${before} → ${qty()}`);
+
+  // 택배사에 넘김 (전액 보상): 재고·자산에 남지 않음
+  const r3 = await R.createRma({ type: '반품', qty: 1, companyCode: 'CO01', productId: p.id, productName: p.name, receiver: `파손손님3${tag}`, reasonCode: 'RR05', reason: '완전 파손' });
+  await R.receiveRma(r3, { warehouseId: wh, condition: '불량', symptom: '완파' });
+  await C.applyComp(await fresh(r3.id), { carrier: '롯데택배' });
+  const q3 = (await R.loadInspections(true)).find((x) => x.sourceId === r3.id && x.status === '대기');
+  const done3 = await R.resolveInspection(q3, { result: '택배사인계', warehouseId: wh, memo: '전액 보상' });
+  let u3 = await findUnit(r3.id, { force: true });
+  check('보상 신청 뒤 "택배사에 넘김" → 끝남, 자산은 종료(택배사 인계)', u3.phase === 'done' && u3.assets.some((a) => a.id === done3.resultAssetId && a.state === '종료' && a.closeReason === '택배사 인계'), `${u3.phase} ${u3.status}`);
+  const U = await import('../services/undoService.js');
+  const undoErr = await throwsAsync(() => U.undoInspection(done3, '잘못 고름'));
+  check('되돌리기 오류 없음', !undoErr, undoErr?.message);
+  u3 = await findUnit(r3.id, { force: true });
+  check('"택배사에 넘김" 판정 되돌리기 → 다시 검수 대기', u3.phase === 'inspect', `${u3.phase} ${u3.status}`);
+
+  // 예전 처리상태 "보상신청" 건도 그대로
+  const legacy = (await R.loadRma(true)).find((x) => x.status === '보상신청' && !x.compStatus);
+  check('예전 처리상태 "보상신청" → 보상 "신청함"으로 읽힘', legacy && C.compStatusOf(legacy) === '신청', legacy?.id);
+  if (legacy) {
+    const l2 = await C.submitDocs(legacy, { amount: 10000 });
+    check('예전 건도 이어서 서류 제출, 처리상태는 입고대기·입고완료로 돌아감', l2.compStatus === '서류제출' && ['입고대기', '입고완료'].includes(l2.status), `${l2.compStatus} ${l2.status}`);
+  }
+
+  // 라벨: 보상 신청 전 파손 건은 "수리·폐기 금지"를 크게
+  const r4 = await R.createRma({ type: '반품', qty: 1, companyCode: 'CO01', productId: p.id, productName: p.name, receiver: `파손손님4${tag}`, reasonCode: 'RR05', reason: '찌그러짐' });
+  const realPrint = window.print; window.print = () => {};
+  const { printLabelsFor } = await import('../components/unitLabel.js');
+  await printLabelsFor([r4.id]);
+  const box = document.querySelector('#print-area .ul-dmg');
+  check('라벨: 보상 신청 전 파손 → "수리·폐기 금지 (보관)" 인쇄', box?.classList.contains('hold') && /수리·폐기 금지/.test(box.textContent), box?.textContent);
+  document.getElementById('print-area')?.remove(); document.getElementById('print-style')?.remove(); window.print = realPrint;
 }
 
 run().then(() => {

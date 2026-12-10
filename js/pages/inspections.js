@@ -9,7 +9,7 @@ import { codeName } from '../services/dbService.js';
 
 let tab = '대기'; let page = 1; let unsubscribe = null;
 const model = (pid) => state.products.find((p) => p.id === pid)?.groupId || pid || '';
-const resultLabel = (r) => (r === '정상' ? '정상' : r === 'REPAIR' ? '수리 진행' : r === 'DISPOSED' || r === '폐기' ? '폐기' : r === '수리필요' ? '수리 필요' : codeName('ASSET_STATUS', r));
+const resultLabel = (r) => (r === '정상' ? '정상' : r === 'REPAIR' ? '수리 진행' : r === 'DISPOSED' || r === '폐기' ? '폐기' : r === '수리필요' ? '수리 필요' : r === '택배사인계' ? '택배사 인계' : codeName('ASSET_STATUS', r));
 const rentalItem = (code) => state.rentalItems?.find((i) => i.code === code);
 
 function openResolve(q) {
@@ -26,12 +26,13 @@ function openResolve(q) {
         ${rental ? '' : `<label class="field"><span>창고</span><select class="input" name="wh">${warehouseOptions(q.warehouseId)}</select></label>`}
         <label class="field full"><span>검수 메모</span><input class="input" name="memo" maxlength="300" placeholder="확인한 내용"></label>
       </div>
-      <p class="td-sub">${rental ? '대여 장비는 판정에 따라 장비 상태가 바뀝니다. 수리 진행이면 대여를 멈추고 수리 메뉴에서 부품 발주·수리를 관리하며, 끝나면 다시 대여 가능이 됩니다.' : '정상이면 일반재고로 입고되고, 수리 진행이면 수리 메뉴에서 부품 발주부터 판매 등록까지 관리합니다. 리퍼·부품 빠짐·기타는 자산관리에 새 자산으로 등록되고, 폐기는 자산으로 기록 후 바로 종료합니다.'}</p>`
+      <p class="td-sub">${rental ? '대여 장비는 판정에 따라 장비 상태가 바뀝니다. 수리 진행이면 대여를 멈추고 수리 메뉴에서 부품 발주·수리를 관리하며, 끝나면 다시 대여 가능이 됩니다.' : '정상이면 일반재고로 입고되고, 수리 진행이면 수리 메뉴에서 부품 발주부터 판매 등록까지 관리합니다. 리퍼·부품 빠짐·기타는 자산관리에 새 자산으로 등록되고, 폐기·택배사 인계는 자산으로 기록 후 바로 종료합니다. 파손 건은 택배사 보상을 신청한 뒤에 폐기·인계할 수 있습니다.'}</p>`
     : `<p><strong>판정:</strong> ${escapeHtml(resultLabel(q.result))} · ${escapeHtml(q.inspectedAt)} · ${escapeHtml(q.inspector)}</p>${q.memo ? `<p class="td-sub">${escapeHtml(q.memo)}</p>` : ''}${q.repairId ? `<p><a href="#/repairs?open=${escapeHtml(q.repairId)}">수리 ${escapeHtml(q.repairId)} 보기</a></p>` : q.resultAssetId ? `<p><a href="#/assets">자산 ${escapeHtml(q.resultAssetId)} 보기</a></p>` : ''}`}`,
     actions: q.status === '대기' ? [{ label: '닫기' }, {
       label: '판정 저장', variant: 'primary', submit: true,
       async onClick({ body }) {
         const v = (n) => body.querySelector(`[name=${n}]`)?.value;
+        if (v('result') === '택배사인계') { const { confirmSale } = await import('../components/unitActions.js'); if (!(await confirmSale('택배사인계'))) return false; }
         const saved = await resolveInspection(q, { result: v('result'), warehouseId: v('wh'), memo: (v('memo') || '').trim() });
         toast(saved.repairId ? `수리 ${saved.repairId}로 넘겼습니다. 수리 메뉴에서 부품 발주를 진행하세요.` : saved.resultAssetId && !rental ? `자산 ${saved.resultAssetId}로 넘겼습니다.` : saved.resultTxnId ? `일반재고로 입고했습니다 (${saved.resultTxnId}).` : '검수를 마쳤습니다.', 'success');
         return true;

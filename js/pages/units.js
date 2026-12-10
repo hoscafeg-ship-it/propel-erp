@@ -47,6 +47,7 @@ export default {
           ${changed.has(u.id) ? '<span class="chip danger">방금 바뀜</span>' : ''}</div>
         <div class="uc-model">${escapeHtml(p?.groupId || u.item?.model || u.title || '')}</div>
         <div class="uc-status">${escapeHtml(u.status)}</div>
+        ${u.comp?.target && u.comp.label && !u.comp.done && u.rma?.status !== '취소' ? `<div class="uc-comp"><span class="chip ${u.comp.level}">${escapeHtml(u.comp.label)}</span></div>` : ''}
         <div class="uc-foot td-sub">${u.rma?.receiver ? `${escapeHtml(u.rma.receiver)} · ` : ''}${u.last ? `${stay ? `${stay}일째` : '오늘'}` : ''}</div>
       </div>`;
     };
@@ -54,7 +55,7 @@ export default {
       if (f.kind && groupOf(u) !== f.kind) return false;
       if (!f.q) return true;
       const p = productOf(u); const q = f.q.toLowerCase();
-      return [u.id, u.status, u.title, p?.groupId, p?.name, u.rma?.receiver, u.rma?.mobile, u.rma?.orderNo, u.rma?.reason, u.item?.model, ...u.insps.map((x) => x.symptom)]
+      return [u.id, u.status, u.title, p?.groupId, p?.name, u.rma?.receiver, u.rma?.mobile, u.rma?.orderNo, u.rma?.reason, u.item?.model, u.comp?.label, u.rma?.compAccidentNo, u.rma?.compCarrier, ...u.insps.map((x) => x.symptom)]
         .some((v) => String(v || '').toLowerCase().includes(q));
     };
     const draw = () => {

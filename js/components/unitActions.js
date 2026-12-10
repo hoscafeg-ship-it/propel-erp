@@ -2,17 +2,18 @@
 // 기존 처리 함수를 그대로 부르므로 재고·검수·수리·대여 기록, 처리자, 잠금 규칙이 PC 화면과 똑같이 적용됩니다.
 //   회수·입고 대기 → 입고 처리 (정상이면 재고로, 불량이면 검수 대기)
 //   검수 대기     → 판정 (정상 / 수리 진행 / 리퍼·부품 빠짐·기타 → 자산 / 폐기)
-//   수리 중       → 수리 완료 기록 → 판매 처리 (정상 재고 / 리퍼 / 대여 복귀) 또는 수리 불가
+//   수리 대기     → 진단(부품 필요/필요 없음) · 발주한 부품 도착 처리 (파손 건은 택배사 보상 신청 먼저)
+//   수리 진행     → 수리 완료 기록 → 판매 처리 (새상품 재고 / 리퍼 / 중고 / 전시 / 대여 복귀) 또는 수리 불가
 //   대여 중       → 반납 확인 (정상 / 이상 → 검수 대기)
 // 진단 입력·부품 발주처럼 칸이 많은 일은 PC 화면 버튼으로 넘어갑니다.
 import { escapeHtml, dateString } from '../utils/formatter.js';
 import { state } from '../core/state.js';
 import { baseWarehouse } from '../services/inventoryService.js';
 import { receiveRma, resolveInspection, INSPECTION_RESULTS, RENTAL_INSPECTION_RESULTS } from '../services/rmaService.js';
-import { completeRepair, finishRepair, SALE_RESULTS, RENTAL_SALE_RESULTS, GIVEUP_RESULTS, partsOf, PART_STATES } from '../services/repairService.js';
+import { completeRepair, finishRepair, saveDiagnosis, updateParts, stageOf, repairHold, SALE_RESULTS, RENTAL_SALE_RESULTS, GIVEUP_RESULTS, partsOf, PART_STATES } from '../services/repairService.js';
 import { returnRental } from '../services/rentalService.js';
 import { resolve } from '../services/dictionaryService.js';
-import { openModal } from './modal.js';
+import { openModal, confirmDialog } from './modal.js';
 
 const whOptions = (sel) => state.warehouses.filter((w) => w.active !== 'N')
   .map((w) => `<option value="${escapeHtml(w.id)}" ${w.id === sel ? 'selected' : ''}>${escapeHtml(w.name)}</option>`).join('');
@@ -31,18 +32,32 @@ export function actionFor(u) {
   }
   if (u.phase === 'inspect' && waitInsp) {
     const list = waitInsp.sourceType === '대여' ? RENTAL_INSPECTION_RESULTS : INSPECTION_RESULTS;
-    return { key: 'inspect', ref: waitInsp, title: `검수 판정 (${waitInsp.id})`, html: `${choices('result', list, ['DISPOSED', '폐기'])}
+    return { key: 'inspect', ref: waitInsp, title: `검수 판정 (${waitInsp.id})`, html: `${choices('result', list, ['DISPOSED', '폐기', '택배사인계'])}
       ${waitInsp.sourceType === '대여' ? '' : whField(defaultWh(waitInsp.warehouseId), '넣을 창고 (정상 재고·자산)')}
       <label class="field"><span>메모 (판정 이유)</span><input class="input" name="memo" maxlength="120" placeholder="예) 작동 정상, 외관 스크래치"></label>` };
   }
-  if (u.phase === 'repair' && openRepair) {
+  if (['repairwait', 'repair'].includes(u.phase) && openRepair) {
     const rental = openRepair.sourceType === '대여';
+    const hold = repairHold(openRepair);
     if (openRepair.status === '진행') {
-      const waiting = (partsOf(openRepair.id) || []).filter((p) => [PART_STATES.NEED, PART_STATES.ORDERED].includes(p.state));
-      if (waiting.length) return { key: 'none', title: '수리 중', html: `<p class="td-sub" style="margin:0">아직 도착하지 않은 부품이 있습니다: ${escapeHtml(waiting.map((p) => `${p.name}(${p.state})`).join(', '))}. 부품 도착은 수리 화면에서 처리합니다.</p>` };
-      return { key: 'repaired', ref: openRepair, title: `수리 완료 기록 (${openRepair.id})`, html: `<label class="field"><span>무엇을 고쳤나요 *</span><input class="input" name="content" maxlength="200" placeholder="예) 스위치 교체, 카본 브러시 교체"></label>` };
+      const parts = partsOf(openRepair.id) || [];
+      const st = stageOf(openRepair, parts);
+      if (st.key === 0) {
+        return { key: 'diag', ref: openRepair, title: `진단 (${openRepair.id})`, html: `${choices('need', [['N', '부품 필요 없음 → 바로 수리 진행'], ['Y', '부품 필요 → 수리 대기 (부품은 수리 화면에서 적기)']])}
+          <label class="field"><span>원인·확인 내용</span><input class="input" name="diag" maxlength="200" value="${escapeHtml(openRepair.diagnosis || '')}" placeholder="예) 손잡이 깨짐, 모터는 정상"></label>` };
+      }
+      const need = parts.filter((p) => p.state === PART_STATES.NEED);
+      const ordered = parts.filter((p) => p.state === PART_STATES.ORDERED);
+      if (st.key === 1 || need.length) return { key: 'none', title: st.label, html: `<p class="td-sub" style="margin:0">${need.length ? `발주할 부품: ${escapeHtml(need.map((p) => `${p.name} ×${p.qty}`).join(', '))}. ` : ''}부품 적기·발주는 수리 화면에서 합니다.</p>` };
+      if (ordered.length) {
+        return { key: 'arrive', ref: openRepair, parts: ordered, title: `부품 도착 처리 (${openRepair.id})`, html: `<div class="ua-choices">${ordered.map((p) => `<label class="ua-choice"><input type="checkbox" name="part" value="${escapeHtml(p.id)}" checked><span>${escapeHtml(p.name)} ×${p.qty}${p.eta ? ` <small class="td-sub">예정 ${escapeHtml(p.eta)}</small>` : ''}</span></label>`).join('')}</div>
+          <p class="td-sub" style="margin:6px 0 0">도착한 부품만 체크하세요. 모두 도착하면 <b>수리 진행</b>으로 바뀝니다.</p>` };
+      }
+      if (hold) return { key: 'none', title: '수리 보류 · 택배사 보상 신청 먼저', html: '<p class="td-sub" style="margin:0">파손 건이라 택배사 보상을 신청(또는 "보상 안 함")해야 수리 완료를 기록할 수 있습니다. 위 <b>택배사 보상</b> 칸에서 신청하세요.</p>' };
+      return { key: 'repaired', ref: openRepair, title: `수리 완료 기록 (${openRepair.id})`, html: `<label class="field"><span>무엇을 고쳤나요 *</span><input class="input" name="content" maxlength="200" placeholder="예) 스위치 교체, 카본 브러시 교체"></label>
+        ${rental ? '' : '<label class="field"><span>공임 (원, 보상 청구에 씀 · 선택)</span><input class="input" name="labor" inputmode="numeric" placeholder="예) 20000"></label>'}` };
     }
-    return { key: 'finish', ref: openRepair, title: `판매 처리 (${openRepair.id})`, html: `${choices('result', [...(rental ? RENTAL_SALE_RESULTS : SALE_RESULTS), ...GIVEUP_RESULTS.filter(([k]) => !(rental && k === '부품용'))], ['폐기'])}
+    return { key: 'finish', ref: openRepair, title: `판매 처리 (${openRepair.id})`, html: `${choices('result', [...(rental ? RENTAL_SALE_RESULTS : SALE_RESULTS), ...GIVEUP_RESULTS.filter(([k]) => !(rental && ['부품용', '택배사인계'].includes(k)))], ['폐기', '택배사인계'])}
       ${rental ? '' : whField(defaultWh(openRepair.warehouseId), '넣을 창고')}
       <label class="field"><span>메모</span><input class="input" name="memo" maxlength="120"></label>` };
   }
@@ -70,17 +85,32 @@ export async function runAction(act, form) {
     }
     case 'inspect': {
       const result = v('result'); if (!result) throw new Error('판정을 골라 주세요.');
+      if (result === '택배사인계' && !(await confirmSale(result))) throw new Error('그만뒀습니다.');
       await resolveInspection(act.ref, { result, warehouseId: v('wh') || act.ref.warehouseId, memo });
       return '검수 판정을 저장했습니다';
     }
+    case 'diag': {
+      const need = v('need'); if (!need) throw new Error('부품이 필요한지 골라 주세요.');
+      await saveDiagnosis(act.ref, v('diag'), { partsNeed: need });
+      if (need === 'N') return repairHold(act.ref) ? '진단 저장 → 택배사 보상을 신청하면 바로 수리 진행' : '진단 저장 → 수리 진행';
+      return '진단 저장 → 수리 대기 (수리 화면에서 부품을 적어 주세요)';
+    }
+    case 'arrive': {
+      const ids = [...form.querySelectorAll('[name="part"]:checked')].map((x) => x.value);
+      const list = act.parts.filter((p) => ids.includes(p.id));
+      if (!list.length) throw new Error('도착한 부품을 체크해 주세요.');
+      await updateParts(act.ref, list, 'arrive', { arrivedDate: dateString() });
+      return list.length === act.parts.length ? '부품 도착 → 수리 진행' : `부품 ${list.length}개 도착 처리 (남은 부품 기다림)`;
+    }
     case 'repaired': {
-      await completeRepair(act.ref, { content: v('content'), repairedDate: dateString() });
+      await completeRepair(act.ref, { content: v('content'), repairedDate: dateString(), laborCost: v('labor') });
       return '수리 완료를 기록했습니다 → 판매 처리 대기';
     }
     case 'finish': {
       const result = v('result'); if (!result) throw new Error('처리 방법을 골라 주세요.');
+      if (!(await confirmSale(result))) throw new Error('그만뒀습니다.');
       await finishRepair(act.ref, { result, warehouseId: v('wh') || act.ref.warehouseId, memo });
-      return '판매 처리했습니다';
+      return result === '택배사인계' ? '택배사에 넘김으로 처리했습니다' : '판매 처리했습니다';
     }
     case 'return': {
       const condition = v('cond'); if (!condition) throw new Error('반납 상태를 골라 주세요.');
@@ -89,6 +119,13 @@ export async function runAction(act, form) {
     }
     default: return '';
   }
+}
+
+/** 고친 제품을 새상품으로 넣을 때·택배사에 넘길 때 한 번 더 확인 (true = 계속) */
+export function confirmSale(result) {
+  if (result === '정상') return confirmDialog('고친 제품을 새상품으로 일반재고에 넣습니다.\n수리한 제품을 새상품으로 팔면 나중에 고객이 알게 됐을 때 분쟁이 생길 수 있습니다. 새상품으로 넣을까요?', { title: '새상품으로 등록', confirmLabel: '새상품으로 넣기' });
+  if (result === '택배사인계') return confirmDialog('택배사가 물건을 가져가는 경우(전액 보상 등)입니다. 재고·자산에 남지 않고 끝납니다. 진행할까요?', { title: '택배사에 넘김', confirmLabel: '택배사에 넘김', danger: true });
+  return Promise.resolve(true);
 }
 
 /** 고른 값에 따라 보이는 칸 (예: 불량일 때만 증상 칸) */
