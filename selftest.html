@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>자가 점검 · PROPEL ERP</title>
+<style>
+  :root { --ok: #1E9E5A; --ng: #D64545; }
+  body { font: 15px/1.5 Pretendard, "Noto Sans KR", "Malgun Gothic", sans-serif; margin: 0; background: #F4F6FA; color: #16202E; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { color: #4A5568; margin: 0 0 16px; }
+  #sum { font-size: 18px; font-weight: 800; padding: 14px 16px; border-radius: 12px; background: #fff; border: 1px solid #E2E8F0; margin-bottom: 14px; }
+  #sum.good { color: var(--ok); border-color: var(--ok); } #sum.bad { color: var(--ng); border-color: var(--ng); }
+  ol { list-style: none; padding: 0; margin: 0; background: #fff; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden; }
+  li { padding: 9px 14px; border-bottom: 1px solid #EDF1F6; }
+  li b { display: inline-block; width: 44px; } li.ok b { color: var(--ok); } li.ng { background: #FFF5F5; } li.ng b { color: var(--ng); }
+  li.sec { background: #F8FAFC; font-weight: 700; color: #4A5568; }
+  .d { font-size: 12.5px; color: #4A5568; white-space: pre-wrap; margin-top: 4px; }
+</style></head>
+<body><main>
+  <h1>자가 점검</h1>
+  <p>중복 출고 판정, 재고 계산, 물건 추적 흐름을 가짜 데이터로 자동 확인합니다. 실제 구글 시트에는 연결하지 않습니다. 1~2분 걸릴 수 있습니다.</p>
+  <div id="sum">점검하는 중…</div>
+  <ol id="log"></ol>
+</main>
+<script type="module" src="js/tests/selftest.js"></script>
+</body></html>

@@ -7,13 +7,13 @@ import { openModal, toast, confirmDialog } from '../components/modal.js';
 import { renderTable } from '../components/table.js';
 import { createLineEditor } from '../components/lineEditor.js';
 import { warehouseOptions, codeOptions, qtyHtml, productLabel, warehouseLabel, periodRange, PERIOD_OPTIONS } from '../components/formParts.js';
-import { postInOut, cancelTxn, ledgerBetween, groupByTxn, findTxn, shippedOrderKeys, IN_TYPES, OUT_TYPES, ROW_OUT_TYPES } from '../services/transactionService.js';
+import { postInOut, cancelTxn, ledgerBetween, groupByTxn, findTxn, shippedOrderKeys, IN_TYPES, OUT_TYPES, ROW_OUT_TYPES, shippedMatch, linkedTaskOf } from '../services/transactionService.js';
 import { readTableFile, findHeaderRow } from '../utils/fileReader.js';
 import { parseItemLine } from '../utils/lineParser.js';
 import { formatPhone } from '../utils/formatter.js';
 import { postOutWithOrders, recordOrdersOnly, ordersOfTxn, searchOrders } from '../services/orderService.js';
 import { renderOrderSearch } from './orderSearch.js';
-import { resolve, resolveOrder, addMappings, removeMapping } from '../services/dictionaryService.js';
+import { resolve, resolveOrder, rememberChoices, refreshCatalog, relinkNames } from '../services/dictionaryService.js';
 import { quickCreateProducts, updateProduct } from '../services/productService.js';
 import { inferProduct } from '../utils/productInference.js';
 import { codeName } from '../services/dbService.js';
@@ -23,7 +23,6 @@ import { setHeaderTitle } from '../components/header.js';
 import { toCsv, downloadText } from '../utils/exporter.js';
 
 // 자주 쓰는 순서: 매일 하는 주문 파일 출고가 맨 앞
-const TABS = [['orders', '주문 파일 출고'], ['out', '직접 출고'], ['in', '직접 입고'], ['bulkin', '파일 입고'], ['detail', '주문 조회 · 반품 접수'], ['history', '입출고 내역']];
 const TAB_INFO = {
   orders: ['주문 파일 출고', '카페24 주문 파일을 올리면 제품을 찾고, 이미 출고된 주문은 걸러서 한 번에 출고합니다.'],
   out: ['직접 출고', '바코드 스캔이나 모델코드로 품목을 넣고 출고합니다. 소매·수리·교환 등 주문 파일 없는 출고용입니다.'],
@@ -59,7 +58,8 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
   const cancelledN = lines.length - active.length;
   const assetReturn = active.length > 0 && lines.every((l) => l.type === 'CNV_FROM_ASSET' && l.assetId); // 자산 복귀 → 자산 다시 보유로
   const assetConvert = active.length > 0 && lines.every((l) => l.type === 'CNV_TO_ASSET' && l.assetId); // 자산 전환 → 자산 등록 취소
-  const cancellable = h.kind !== 'CXL' && active.length > 0 && (assetReturn || assetConvert || !lines.some((l) => l.assetId || l.adjustmentId));
+  const linkedTask = linkedTaskOf(active);
+  const cancellable = !linkedTask && h.kind !== 'CXL' && active.length > 0 && (assetReturn || assetConvert || !lines.some((l) => l.assetId || l.adjustmentId));
   const byLine = h.kind !== 'TRF' && lines.length > 1; // 줄 골라 취소 (창고 이동은 통째로만)
   const cancelIds = [...new Set(lines.map((l) => l.cancelTxnId).filter(Boolean))];
   const m = openModal({
@@ -68,6 +68,7 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
     body: `
       ${cancelledN ? `<div class="notice warn">${cancelledN === lines.length ? '취소된 거래입니다.' : `${lines.length}줄 중 ${cancelledN}줄이 취소됐습니다.`} 취소 거래: ${cancelIds.map((c) => `<a href="#" data-txn="${escapeHtml(c)}">${escapeHtml(c)}</a>`).join(', ')}</div>` : ''}
       ${h.originTxnId ? `<div class="notice">${escapeHtml(h.originTxnId)} 거래를 취소한 역거래입니다.</div>` : ''}
+      ${linkedTask ? `<div class="notice warn">이 거래는 ${escapeHtml(linkedTask.label)} <b>${escapeHtml(linkedTask.id)}</b>과(와) 연결돼 있습니다. 잘못 처리했다면 여기서 취소하지 말고, 물건 카드의 <b>되돌리기</b>로 취소하세요 (재고와 ${escapeHtml(linkedTask.label)} 기록이 함께 되돌아갑니다). <a href="#/units?id=${escapeHtml(linkedTask.id)}" data-unitlink>${escapeHtml(linkedTask.id)} 물건 카드 열기</a></div>` : ''}
       <dl class="dl">
         <dt>유형</dt><dd>${escapeHtml(codeName('TXN_TYPE', h.type))}</dd>
         <dt>상호</dt><dd>${escapeHtml(h.companyCode ? codeName('COMPANY', h.companyCode) : '–')}</dd>
@@ -79,7 +80,7 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
         <dt>메모</dt><dd>${escapeHtml(h.memo || '–')}</dd>
       </dl>
       <h3 class="section-title">품목 ${lines.length}줄${refCount > 1 ? ` · 주문 ${refCount}건` : ''}${orders.length ? ` · 받는 사람 ${new Set(orders.map((o) => `${o.receiver}|${o.address}`)).size}명` : ''}</h3>
-      ${cancellable && byLine ? '<div class="toolbar" style="padding:0 0 8px;border:0"><input class="input" data-find placeholder="받는 사람·주문번호·모델로 줄 찾기" style="max-width:280px"><span class="td-sub" data-picked>취소할 줄을 고르세요 (고르지 않으면 남은 줄 전체)</span></div>' : ''}
+      ${cancellable && byLine ? '<div class="toolbar" style="padding:0 0 8px;border:0"><input class="input" data-find placeholder="받는 사람·주문번호·모델로 줄 찾기" style="max-width:280px"><button class="btn sm" type="button" data-pickall title="보이는 줄(찾기 조건) 모두">모두 선택</button><button class="btn sm" type="button" data-picknone>모두 해제</button><span class="td-sub" data-picked>취소할 줄을 고르세요 (고르지 않으면 남은 줄 전체)</span></div>' : ''}
       ${h.kind === 'TRF' ? transferTable(lines) : ''}
       <div class="table-wrap" ${h.kind === 'TRF' ? 'hidden' : ''}><table class="data"><thead><tr>${cancellable && byLine ? '<th></th>' : ''}<th>#</th><th>제품</th><th>창고</th><th class="r">수량</th><th class="r">처리 후 재고</th><th>주문번호 · 경로</th>${orders.length ? '<th>받는 사람</th>' : ''}</tr></thead><tbody>
         ${lines.map((l) => { const o = orderOf(l); const p = state.products.find((x) => x.id === l.productId); const off = l.cancelled === 'Y'; return `<tr class="${off ? 'cancelled' : ''}" data-line="${l.line}" data-text="${escapeHtml([p?.groupId, l.refNo, o?.receiver, o?.mobile].join(' ').toLowerCase())}">${cancellable && byLine ? `<td>${off ? '' : `<input type="checkbox" data-pick="${l.line}" ${preselectLine === l.line ? 'checked' : ''} aria-label="${l.line}번 줄 고르기">`}</td>` : ''}<td>${l.line}</td><td><span class="td-main">${escapeHtml(p?.groupId || l.productId)}</span><div class="td-sub">${escapeHtml(codeName('TXN_TYPE', l.type))}${off ? ' · 취소됨' : ''}</div></td><td>${escapeHtml(warehouseLabel(l.warehouseId))}</td><td class="r">${qtyHtml(l.qty)}</td><td class="r num">${fmtNumber(l.after)}</td><td class="td-sub">${escapeHtml(l.refNo || '')}${l.partner ? `<div>${escapeHtml(l.partner)}</div>` : ''}</td>${orders.length ? `<td>${o ? `${escapeHtml(o.receiver)}<div class="td-sub">${escapeHtml(formatPhone(o.mobile || o.phone))}</div>${off ? '' : `<button type="button" class="btn xs" data-rentorder="${l.line}" title="이 주문을 대여로 등록">대여로</button>`}` : ''}</td>` : ''}</tr>`; }).join('')}
@@ -132,6 +133,14 @@ export async function openTxnDetail(txnId, onChanged, { preselectLine = null } =
   });
   const upd = () => { const n = m.body.querySelectorAll('[data-pick]:checked').length; const el = m.body.querySelector('[data-picked]'); if (el) el.textContent = n ? `${n}줄 골랐습니다` : '취소할 줄을 고르세요 (고르지 않으면 남은 줄 전체)'; };
   m.body.addEventListener('change', (e) => { if (e.target.matches('[data-pick]')) upd(); });
+  m.body.addEventListener('click', (e) => {
+    if (e.target.closest('[data-unitlink]')) m.close();
+    const all = e.target.closest('[data-pickall]'); const none = e.target.closest('[data-picknone]');
+    if (all || none) {
+      m.body.querySelectorAll('tbody tr[data-line]').forEach((tr) => { const c = tr.querySelector('[data-pick]'); if (c && !c.disabled && (none || !tr.hidden)) c.checked = !!all; });
+      upd();
+    }
+  });
   m.body.querySelector('[data-find]')?.addEventListener('input', (e) => {
     const q = e.target.value.trim().toLowerCase();
     m.body.querySelectorAll('tbody tr[data-line]').forEach((tr) => { tr.hidden = !!q && !tr.dataset.text.includes(q); });
@@ -383,14 +392,16 @@ function renderEntry(box, isIn) {
   const draft = state.draft;
   if (draft && draft.tab === (isIn ? 'in' : 'out')) {
     state.draft = null;
-    get('type').value = draft.type;
+    if (draft.type) get('type').value = draft.type;
     get('memo').value = draft.memo || '';
     if (draft.refNo && get('refNo')) get('refNo').value = draft.refNo;
     if (draft.warehouseId && [...get('wh').options].some((o) => o.value === draft.warehouseId)) { get('wh').value = draft.warehouseId; }
     draft.items.forEach((i) => editor.add(i.productId, i.qty));
     const n = document.createElement('div');
     n.className = 'notice warn';
-    n.textContent = `${draft.from || '발주 제안'}에서 ${draft.items.length}품목을 가져왔습니다. 실제로 물건이 들어왔을 때 수량을 확인하고 "입고 처리"를 누르세요.`;
+    n.textContent = isIn
+      ? `${draft.from || '발주 제안'}에서 ${draft.items.length}품목을 가져왔습니다. 실제로 물건이 들어왔을 때 수량을 확인하고 "입고 처리"를 누르세요.`
+      : `${draft.from || '다른 화면'}에서 ${draft.items.length}품목을 가져왔습니다. 출고 유형·수량을 확인하고 "출고 처리"를 누르세요.`;
     box.querySelector('.card-body').prepend(n);
   }
   let requestId = uuid();
@@ -684,6 +695,10 @@ function renderBulk(box, isIn) {
 
   function resolveRow(o) {
     const r = o.codes ? resolveOrder({ name: o.raw, codes: o.codes }) : resolve(o.raw);
+    // 찾은 모델의 제품이 사용 중지뿐이면 처리할 때 통째로 막히므로, 미리 "다른 제품 고르기"로 표시
+    if (r.product && r.product.active === 'N') {
+      return { productId: '', method: `사용 중지 제품 ${r.product.groupId || r.product.id} (다른 제품 고르기)`, candidates: null, suggestModel: '', canLearn: true, learn: false };
+    }
     const exactName = r.method === '사전 일치';
     return {
       productId: r.product?.id || '', method: r.product ? r.method : (r.modelCode ? `모델 ${r.modelCode} 제품 없음` : r.method),
@@ -695,6 +710,8 @@ function renderBulk(box, isIn) {
   async function match(list) {
     if (!list.length) { toast('내용이 없습니다.', 'error'); return; }
     result.innerHTML = '<div class="loading"><div class="spinner"></div>제품을 찾는 중</div>';
+    // 다른 사람이 그사이 사전에 넣거나 고친 연결까지 반영 (1분 안에 읽었으면 건너뜀)
+    try { await refreshCatalog(); } catch (e) { toast(`최신 제품사전을 읽지 못해 이 컴퓨터에 있는 사전으로 찾습니다: ${e.message}`, 'error'); }
     let shipped = new Map();
     if (!isIn) { try { shipped = await shippedOrderKeys(120); } catch (e) { toast(`출고 이력을 확인하지 못했습니다: ${e.message}`, 'error'); } }
     // 대여로 등록한 주문은 재고 출고 기록이 없으므로 대여 기록으로 따로 확인 (주문번호 기준)
@@ -703,7 +720,6 @@ function renderBulk(box, isIn) {
     const seen = new Set();
     const out = [];
     // 같은 주문번호라도 상호(다보·류테크·교성)가 다르면 다른 주문: 상호가 같거나 어느 한쪽이 비어 있을 때만 겹친 것으로 봄
-    const shippedHits = (r) => { const co = companyOf(r); return (shipped.get(String(r.orderNo)) || []).filter((h) => !co || !h.co || h.co === co); };
     // 100줄마다 잠깐 쉬어 화면이 멈추지 않게 (진행 상황 표시)
     for (let k = 0; k < list.length; k += 1) {
       if (k && k % 100 === 0) { result.innerHTML = `<div class="loading"><div class="spinner"></div>제품을 찾는 중 ${k} / ${list.length}</div>`; await new Promise((r) => setTimeout(r, 0)); }
@@ -711,13 +727,13 @@ function renderBulk(box, isIn) {
       const row = { ...o, qty: Math.max(1, o.qty || 1), orderNo: o.orderNo || '', person: o.person || '', phone: o.phone || '', address: o.address || '', include: true, dup: '', wh: get('wh').value, whManual: false, ...resolveRow(o) };
       if (!isIn && row.note) Object.assign(row, fromNote(row.note));
       const rentedHit = !isIn && row.orderNo ? rented.get(String(row.orderNo)) : null;
+      let shipHit = null;
       if (rentedHit && (!companyOf(row) || !rentedHit.co || rentedHit.co === companyOf(row))) { row.dup = `이미 대여 등록 ${rentedHit.id}`; row.dupKind = 'rented'; row.include = false; }
-      else if (!isIn && row.orderNo && shippedHits(row).length && !(row.productId && shippedHits(row).some((h) => h.pid === row.productId))) {
+      else if (!isIn && (shipHit = shippedMatch(shipped, { orderNo: row.orderNo, companyCode: companyOf(row), productId: row.productId }))?.kind === 'other') {
         // 같은 상호의 같은 주문번호가 다른 제품으로 이미 출고됨 (그 사이 연결을 바꾼 경우 등): 카페24 품목별 주문번호는 줄마다 고유하므로 중복으로 봄
-        row.dup = '이미 출고 (다른 제품으로)'; row.dupTxn = shippedHits(row)[0].txnId; row.dupKind = 'shipped'; row.include = false;
-      } else if (!isIn && row.orderNo && row.productId) {
-        const hit = shippedHits(row).find((h) => h.pid === row.productId);
-        if (hit) { row.dup = '이미 출고'; row.dupTxn = hit.txnId; row.dupKind = 'shipped'; row.include = false; }
+        row.dup = '이미 출고 (다른 제품으로)'; row.dupTxn = shipHit.txnId; row.dupKind = 'shipped'; row.include = false;
+      } else if (shipHit?.kind === 'same') {
+        row.dup = '이미 출고'; row.dupTxn = shipHit.txnId; row.dupKind = 'shipped'; row.include = false;
       }
       // 이번에 올린 파일 안에서 같은 주문번호가 또 나오면 (제품이 달라도) 두 번째부터 중복
       if (!isIn && row.orderNo && !row.dup) {
@@ -855,12 +871,8 @@ function renderBulk(box, isIn) {
     m.body.querySelector('[data-relink]').addEventListener('input', hint);
     m.body.querySelector('[data-relink]').addEventListener('change', hint);
     /** 사전에 이미 저장된 상품명이면 새 모델로 바꿔 저장 */
-    const fixDictionary = async (raws, newCode) => {
-      const olds = state.dictionary.filter((d) => d.modelCode && raws.includes(d.rawName));
-      for (const d of olds) await removeMapping(d);
-      if (olds.length && newCode) await addMappings(olds.map((d) => ({ rawName: d.rawName, modelCode: newCode })), '일괄 화면에서 연결 수정');
-      return olds.length;
-    };
+    // 띄어쓰기·대소문자가 조금 달라도 찾을 때와 같은 기준으로 같은 이름이면 고침
+    const fixDictionary = (raws, newCode) => relinkNames(raws, newCode, '일괄 화면에서 연결 수정');
     m.body.querySelector('[data-dorelink]').addEventListener('click', async (e) => {
       const code = m.body.querySelector('[data-relink]').value.trim();
       let t = existingOf(code);
@@ -1158,7 +1170,7 @@ function renderBulk(box, isIn) {
       if (!learn.length) { toast('사전에 저장할 줄이 없습니다. "사전 기억"이 체크된, 제품이 연결된 줄만 저장됩니다.', 'error'); return; }
       const btn2 = e.target.closest('[data-learnonly]'); btn2.disabled = true;
       try {
-        const n = await addMappings(learn, isIn ? '일괄 입고 화면에서 사전만 저장' : '일괄 출고 화면에서 사전만 저장');
+        const n = await rememberChoices(learn, isIn ? '일괄 입고 화면에서 사전만 저장' : '일괄 출고 화면에서 사전만 저장');
         rows.forEach((r) => { if (r.learn && r.productId) { r.learn = false; r.canLearn = false; r.method = '사전 일치'; } });
         draw();
         toast(`제품사전에 ${n}건을 저장했습니다 (${isIn ? '입고' : '출고'}·재고는 그대로). 제품사전 → "product_map.js 내보내기"로 받을 수 있습니다.`, 'success');
@@ -1266,7 +1278,9 @@ function renderBulk(box, isIn) {
       }
       files.forEach((f) => rememberAdmin(f.sheets[f.sheet].name, f.company));
       const learn = inc.filter((r) => r.learn).map((r) => ({ rawName: r.raw, modelCode: state.products.find((p) => p.id === r.productId)?.groupId })).filter((x) => x.modelCode);
-      const learned = learn.length ? await addMappings(learn, isIn ? '일괄 입고 확인' : '주문 출고 확인') : 0;
+      // 출고는 이미 끝났으므로 사전 기억이 실패해도 결과는 그대로 보여 주고 알림만
+      let learned = 0;
+      if (learn.length) { try { learned = await rememberChoices(learn, isIn ? '일괄 입고 확인' : '주문 출고 확인'); } catch (e) { toast(`처리는 끝났지만 제품사전 기억은 못 했습니다: ${e.message}`, 'error'); } }
       toast(`${isIn ? '입고' : '출고'}했습니다: ${done.join(', ')}${orderCount ? ` · 주문 상세 ${orderCount}건 저장` : ''}${learned ? ` · 사전에 ${learned}건 기억` : ''}`, 'success');
       rows = []; files = []; get('orders').value = ''; mapping.innerHTML = ''; requestIds = new Map();
       result.innerHTML = doneHtml({ doneTxns, repairN: repairOnly.length, orderCount, learned, skipped });
@@ -1284,13 +1298,13 @@ export default {
   render(el, params) {
     // 다른 화면(발주·하역·발주 제안)에서 품목을 넘겨 왔으면 그 탭을 먼저 엶
     current = state.draft?.tab && TAB_INFO[state.draft.tab] ? state.draft.tab : (TAB_INFO[params.get('tab')] ? params.get('tab') : current);
+    let searchQ = current === 'detail' ? params.get('q') : null; // 맨 위 검색창 "주문 조회에서 더 찾기"로 들어온 검색어 (한 번만)
     el.innerHTML = `
       <div class="page-head"><div><h2 data-tabtitle></h2><p data-tabdesc></p></div></div>
-      <div class="card" style="margin-bottom:12px"><div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === current}">${l}</button>`).join('')}</div></div>
       <div data-body></div>`;
+    // 탭은 맨 위 묶음 탭(출고·입고·재고)이 맡음 — 같은 주소(#/transactions?tab=…)라 예전 링크도 그대로 열림
     const holder = el.querySelector('[data-body]');
     const show = () => {
-      el.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === current)));
       // 제목·설명·주소·왼쪽 메뉴를 지금 탭에 맞춤 (새로고침해도 같은 탭, 메뉴 표시도 따라감)
       const [title, desc] = TAB_INFO[current];
       el.querySelector('[data-tabtitle]').textContent = title;
@@ -1306,10 +1320,9 @@ export default {
       else if (current === 'out') renderEntry(body, false);
       else if (current === 'orders') renderBulk(body, false);
       else if (current === 'bulkin') renderBulk(body, true);
-      else if (current === 'detail') renderOrderSearch(body);
+      else if (current === 'detail') { renderOrderSearch(body, searchQ != null ? { q: searchQ, period: '365' } : {}); searchQ = null; }
       else renderTxnHistory(body);
     };
-    el.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { current = b.dataset.tab; show(); } });
     show();
   },
 };

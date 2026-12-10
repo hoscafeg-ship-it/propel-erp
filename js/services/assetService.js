@@ -21,7 +21,7 @@ export async function assetHistory(assetId) {
   return (await table.read(SHEET.ASSET_HISTORY)).filter((h) => h.assetId === assetId).reverse();
 }
 
-function historyRow(asset, event, from, to, reason) {
+export function historyRow(asset, event, from, to, reason) {
   return {
     id: timeId('H'), assetId: asset.id, event,
     fromStatus: from.status || '', toStatus: to.status || '', fromWarehouseId: from.warehouseId || '', toWarehouseId: to.warehouseId || '',
@@ -45,7 +45,7 @@ export async function registerAssetsInLock({ productId, warehouseId, status, qty
     txnId = (await commitInLock(lines, { memo: reason || '자산 전환' }, { allowNegative })).txnId;
   }
   const now = nowString();
-  const sourceLabel = { CONVERT: '일반재고 전환', INSPECTION: '반품 검수', REPAIR: '수리', PURCHASE: '외부 입고' }[source] || '외부 입고';
+  const sourceLabel = { CONVERT: '일반재고 전환', INSPECTION: '반품 검수', REPAIR: '수리', PURCHASE: '외부 입고', RENTAL: '대여 장비 전환' }[source] || '외부 입고';
   const rows = ids.map((id) => ({
     id, productId, status, warehouseId, identifier: identifier || '', source: sourceLabel,
     sourceTxnId: txnId || sourceRef, state: '보유', closedAt: '', closeReason: '', closeTxnId: '',

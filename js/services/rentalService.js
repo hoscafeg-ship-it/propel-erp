@@ -19,7 +19,7 @@ export const ITEM_FIELDS = [
 ];
 export const CONDITIONS = ['정상', '고장', '수리필요', '폐기'];
 const PRICE_FIELDS = ['priceDay', 'price3Day', 'priceMonth', 'deposit', 'shipFee', 'shipFeeOut', 'shipFeeReturn'];
-const label = (k) => ITEM_FIELDS.find(([f]) => f === k)?.[1] || k;
+const label = (k) => ITEM_FIELDS.find(([f]) => f === k)?.[1] || { productId: '연결 제품', stockTxnId: '재고 전환 거래', closeAssetId: '전환 자산', active: '사용여부' }[k] || k;
 
 export async function loadRentalItems(force = false) {
   if (!state.rentalItems || force) state.rentalItems = await table.read(SHEET.RENTAL_ITEMS);
@@ -48,7 +48,7 @@ export async function rentalFleet(force = false) {
   });
 }
 
-function logRows(code, event, changes, reason) {
+export function logRows(code, event, changes, reason) {
   const at = nowString();
   return changes.map(([field, before, after]) => ({ id: timeId('V'), code, event, field: field ? label(field) : '', before: String(before ?? ''), after: String(after ?? ''), reason: reason || '', by: who(), at }));
 }
@@ -90,8 +90,12 @@ export async function updateRentalItem(item, raw, reason) {
   return saved;
 }
 
-export async function createRentalItem(raw) {
+/**
+ * 대여 장비 등록. fromStock = { productId, warehouseId, allowNegative } 이면 일반 재고에서 1개를 꺼내 대여 장비로 (재고 −1, 거래 "대여 장비 전환")
+ */
+export async function createRentalItem(raw, { fromStock = null } = {}) {
   const code = String(raw.code || '').trim();
+  if (fromStock && (!fromStock.productId || !fromStock.warehouseId)) throw new ApiError('validation', '재고에서 꺼낼 제품(모델코드)과 창고를 골라 주세요.');
   if (!code) throw new ApiError('validation', '품목코드를 입력해 주세요 (예: 대여003-007).');
   const saved = await withLock('대여 장비 등록', async () => {
     const items = await table.read(SHEET.RENTAL_ITEMS);
@@ -101,12 +105,42 @@ export async function createRentalItem(raw) {
     row.condition = CONDITIONS.includes(row.condition) ? row.condition : '정상';
     row.exists = row.exists === 'X' ? 'X' : 'O';
     row.active = row.active === 'N' ? 'N' : 'Y';
+    if (fromStock) {
+      const { commitInLock } = await import('./transactionService.js');
+      const res = await commitInLock([{ type: 'CNV_TO_RENTAL', productId: fromStock.productId, warehouseId: fromStock.warehouseId, qty: -1, taskNo: `RENT:${code}`, memo: `대여 장비 ${code}(으)로 전환` }],
+        { memo: `대여 장비 전환 ${code}` }, { allowNegative: !!fromStock.allowNegative });
+      row.productId = fromStock.productId; row.stockTxnId = res.txnId;
+    }
     const [r] = await table.append(SHEET.RENTAL_ITEMS, [row]);
-    await table.append(SHEET.RENTAL_ITEM_LOG, logRows(code, '등록', [['', '', '']], ''));
+    await table.append(SHEET.RENTAL_ITEM_LOG, logRows(code, '등록', [['', '', row.stockTxnId ? `일반 재고에서 꺼냄 (${row.stockTxnId})` : '']], ''));
     return r;
   });
   if (state.rentalItems) state.rentalItems = [...state.rentalItems, saved];
   notifyStateChange();
+  return saved;
+}
+
+/**
+ * 대여를 그만둔 장비를 중고·리퍼 자산으로 돌림 (팔거나 전시용으로). 장비는 사용 안 함, 자산은 새로 "보유"
+ * 라벨은 처음 붙인 대여 장비 라벨 그대로 씀 (물건 추적에서 같은 물건으로 이어짐)
+ */
+export async function convertRentalToAsset(item, { productId, warehouseId, status = 'USED', reason = '' }) {
+  if (!productId) throw new ApiError('validation', '어떤 제품인지(모델코드) 골라 주세요. 자산은 제품 단위로 관리합니다.');
+  if (!warehouseId) throw new ApiError('validation', '자산을 둘 창고를 골라 주세요.');
+  const { registerAssetsInLock } = await import('./assetService.js');
+  const saved = await withLock('대여 장비 → 자산', async () => {
+    const cur = await readItemRow(item.code);
+    if (!cur || cur.active === 'N') throw new ApiError('validation', '이미 사용하지 않는 장비입니다.');
+    const busy = await busyState(item.code);
+    if (busy.rented) throw new ApiError('validation', '대여 중인 장비입니다. 반납 처리 후 돌려 주세요.');
+    if (busy.inspecting) throw new ApiError('validation', '검수 대기 중인 장비입니다. 검수를 마친 뒤 돌려 주세요.');
+    const [asset] = await registerAssetsInLock({ productId, warehouseId, status, qty: 1, source: 'RENTAL', identifier: `대여 장비 ${item.code}`, reason, sourceRef: item.code });
+    await updateRentalItemInLock(item.code, { active: 'N', closeAssetId: asset.id, productId: cur.productId || productId }, '자산 전환', `자산 ${asset.id}(으)로${reason ? ` · ${reason}` : ''}`);
+    return asset;
+  });
+  state.rentalItems = null; state.assets = null;
+  notifyStateChange();
+  await writeLog('대여', '대여장비', item.code, `자산 ${saved.id}(으)로 전환`);
   return saved;
 }
 

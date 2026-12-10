@@ -9,7 +9,7 @@ import { postTransfer } from '../services/transactionService.js';
 import { uuid } from '../utils/idGenerator.js';
 import { renderTxnHistory } from './transactions.js';
 import { parseItemLine, parseRouteLine } from '../utils/lineParser.js';
-import { resolve, addMappings } from '../services/dictionaryService.js';
+import { resolve, rememberChoices, refreshCatalog } from '../services/dictionaryService.js';
 import { openNewProductDialog } from '../components/newProduct.js';
 import { escapeHtml, fmtNumber } from '../utils/formatter.js';
 
@@ -138,8 +138,9 @@ export default {
           </tbody></table></div>`).join('')}
         ${groups.length ? `<div class="actions-bar">${bad ? `<span class="chip danger">제품을 정하지 않은 품목 ${bad}개 (후보를 고르거나 모델코드를 입력해 주세요)</span>` : ''}${short ? `<span class="chip warn">재고 부족 ${short}개</span>` : ''}<span class="spacer"></span><button class="btn primary" data-bulkpost ${bad || errors.length ? 'disabled' : ''}>${groups.length}개 경로 이동 처리</button></div>` : ''}`;
     };
-    el.querySelector('[data-bulkcheck]').addEventListener('click', () => {
+    el.querySelector('[data-bulkcheck]').addEventListener('click', async () => {
       const text = el.querySelector('[data-bulk]').value;
+      try { await refreshCatalog(); } catch { /* 못 읽으면 이 컴퓨터의 사전으로 */ }
       if (bulkText !== null && text.trim() !== bulkText.trim()) bulkBatch = uuid(); // 내용을 바꿨으면 새 요청
       bulkText = text;
       parsed = parseTransferText(text); drawBulk();
@@ -187,7 +188,7 @@ export default {
         const learn = parsed.groups.flatMap((g) => g.items).filter((it) => (it.typed || it.method === '직접 선택') && !it.learned && it.product && it.text && it.text.toUpperCase() !== it.product.groupId)
           .map((it) => ({ rawName: it.text, modelCode: it.product.groupId }));
         let learned = 0;
-        if (learn.length) { try { learned = await addMappings(learn, '재고이동 확인'); } catch (err) { console.warn('사전 기억 실패', err); } }
+        if (learn.length) { try { learned = await rememberChoices(learn, '재고이동 확인'); } catch (err) { console.warn('사전 기억 실패', err); } }
         toast(`이동 처리했습니다: ${done.join(', ')}${learned ? ` · 사전에 ${learned}건 기억` : ''}`, 'success');
         el.querySelector('[data-bulk]').value = ''; bulkBox.innerHTML = ''; parsed = null; bulkBatch = uuid(); bulkText = null;
         history.reload();

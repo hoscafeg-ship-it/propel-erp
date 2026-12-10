@@ -25,6 +25,7 @@ function renderCount(box) {
         <input class="input grow" type="search" name="q" placeholder="제품명, 모델코드, 바코드">
         <select class="input" name="brand">${codeOptions('BRAND', '', { allLabel: '전체 브랜드' })}</select>
         <select class="input" name="show"><option value="stocked">장부재고 있는 제품</option><option value="all">전체 제품</option><option value="entered">입력한 제품만</option></select>
+        <button class="btn" type="button" data-newprod title="창고에서 처음 보는 물건(제품마스터에 없음)을 세었을 때">＋ 목록에 없는 물건</button>
       </div>
       <div data-table></div>
       <div class="actions-bar">
@@ -63,6 +64,15 @@ function renderCount(box) {
     summary();
   }
   draw();
+  // 창고에서 처음 보는 물건을 셌을 때: 그 자리에서 제품 등록 → 목록에 바로 나타나 수량 입력
+  box.querySelector('[data-newprod]').addEventListener('click', async () => {
+    const { openNewProductDialog } = await import('../components/newProduct.js');
+    openNewProductDialog(f.q, (p) => {
+      f.q = p.groupId; f.show = 'all'; page = 1;
+      box.querySelector('[name=q]').value = p.groupId; box.querySelector('[name=show]').value = 'all';
+      draw();
+    }, { note: '재고 실사에서 등록' });
+  });
   box.querySelector('.toolbar').addEventListener('input', (e) => {
     const { name, value } = e.target;
     if (name === 'wh' && counted.size && !window.confirm('창고를 바꾸면 입력한 실사 수량이 지워집니다. 계속할까요?')) { e.target.value = f.wh; return; }

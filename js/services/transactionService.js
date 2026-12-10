@@ -355,7 +355,7 @@ export function postTransfer({ fromId, toId, items, bizDate, memo, requestId, al
  * lines = [줄번호…] 를 주면 그 줄만 취소(일괄 출고 중 손님 한 명의 주문 등). 없으면 아직 취소 안 된 줄 전부.
  * 창고 이동은 나가고 들어오는 줄이 짝이라 통째로만 취소. 재고가 마이너스가 되면 allowNegative 필요
  */
-export async function cancelTxn(txnId, reason, { allowNegative = false, lines: only = null, assetReturn = false, assetConvert = false, afterInLock = null } = {}) {
+export async function cancelTxn(txnId, reason, { allowNegative = false, lines: only = null, assetReturn = false, assetConvert = false, afterInLock = null, linked = false } = {}) {
   if (!String(reason || '').trim()) throw new ApiError('validation', '취소 사유를 입력해 주세요.');
   if (archivedYears().has(ledgerYearOf(txnId)) && !state.sheetTitles.includes(ledgerSheet(ledgerYearOf(txnId)))) {
     throw new ApiError('validation', `${ledgerYearOf(txnId)}년 거래는 보관 파일로 옮겨져 취소할 수 없습니다. 필요하면 올해 날짜로 반대 거래(입고·출고)를 등록해 주세요.`);
@@ -377,6 +377,9 @@ export async function cancelTxn(txnId, reason, { allowNegative = false, lines: o
     const onlyConvert = target.every((l) => l.type === 'CNV_TO_ASSET');
     if (original.some((l) => l.assetId) && !(assetReturn && onlyReturn) && !(assetConvert && onlyConvert)) throw new ApiError('validation', '자산 전환·복귀 거래는 자산관리 화면에서 처리해 주세요.');
     if (original.some((l) => l.adjustmentId)) throw new ApiError('validation', '재고조정은 취소하지 않고, 실사를 다시 해서 조정해 주세요.');
+    // 반품(R)·검수(Q)·수리(S)가 만든 거래는 그 기록과 함께 되돌려야 어긋나지 않음 → 물건 카드의 "되돌리기"로 (undoService)
+    const task = !linked && linkedTaskOf(target);
+    if (task) throw new ApiError('validation', `이 거래는 ${task.label} ${task.id}과(와) 연결돼 있어 여기서 따로 취소하면 기록이 어긋납니다. 물건 추적(라벨)에서 ${task.id}을(를) 열어 "되돌리기"로 취소해 주세요.`);
     const lines = target.map((l) => ({
       type: 'CXL', productId: l.productId, warehouseId: l.warehouseId, qty: -l.qty,
       counterWarehouseId: l.counterWarehouseId, originTxnId: txnId, memo: `취소: ${reason}`, refNo: l.refNo,
@@ -396,6 +399,14 @@ export async function cancelTxn(txnId, reason, { allowNegative = false, lines: o
   notifyStateChange();
   await writeLog('거래', '입출고기록', txnId, `${only ? `${only.length}줄 ` : ''}취소 → ${result.txnId}: ${reason}`);
   return result;
+}
+
+/** 반품·검수·수리 기록과 연결된 거래면 { id, label } */
+export function linkedTaskOf(lines) {
+  const t = lines.map((l) => String(l.taskNo || '')).find((x) => /^[RQS]\d{6}$/.test(x) || /^RENT:/.test(x));
+  if (!t) return null;
+  if (t.startsWith('RENT:')) return { id: t.slice(5), label: '대여 장비' };
+  return { id: t, label: { R: '반품·교환', Q: '검수', S: '수리' }[t[0]] };
 }
 
 /** 원장 라인을 거래 단위로 묶음 (최신순) */
@@ -520,6 +531,20 @@ export async function ledgerSummary(days = 7) {
   }
   const recent = await recentLines(10);
   return { todayIn: todayIn.size, todayOut: todayOut.size, todayInQty: inQty, todayOutQty: outQty, todayOutOrders: outOrders.size, trend, recent };
+}
+
+/**
+ * 이 줄이 이미 출고된 주문인지 판정 (주문 파일 출고 화면에서 씀, 자가 점검으로 검사함)
+ * shipped = shippedOrderKeys() 결과. 같은 주문번호라도 상호가 다르면 다른 주문 (상호가 비어 있으면 겹친 것으로 봄)
+ * → null(처음) | { kind: 'same', txnId }(같은 제품으로 이미 출고) | { kind: 'other', txnId }(다른 제품으로 이미 출고)
+ */
+export function shippedMatch(shipped, { orderNo, companyCode = '', productId = '' }) {
+  if (!orderNo) return null;
+  const hits = (shipped.get(String(orderNo).trim()) || []).filter((h) => !companyCode || !h.co || h.co === companyCode);
+  if (!hits.length) return null;
+  const same = productId ? hits.find((h) => h.pid === productId) : null;
+  if (same) return { kind: 'same', txnId: same.txnId };
+  return { kind: 'other', txnId: hits[0].txnId }; // 제품을 아직 못 정한 줄도 같은 주문이면 막음
 }
 
 /** 최근 출고된 주문 → { 주문번호 → [{ co(상호), pid(제품), txnId }] } (같은 주문을 두 번 출고하지 않도록) */

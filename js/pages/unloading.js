@@ -174,6 +174,7 @@ export default {
           </div>
           ${changed || diff.removed.length ? `<div class="notice warn">지난번 본 뒤 바뀐 줄 ${changed}개${diff.removed.length ? ` · 빠진 줄: ${escapeHtml(diff.removed.join(', '))}` : ''} (노란 줄)</div>` : ''}
           ${sc.warnings.map((w) => `<div class="notice warn">${escapeHtml(w)}</div>`).join('')}
+          <div style="display:flex;gap:6px;align-items:center;margin:4px 0 2px"><span class="td-sub">입고 초안에</span><button class="btn sm" type="button" data-incall title="제품을 찾았고 수량이 있는 줄 모두">모두 포함</button><button class="btn sm" type="button" data-incnone>모두 빼기</button></div>
           ${sc.sections.map((s) => `${s.name ? `<h4 style="margin:14px 0 6px">${escapeHtml(s.name)}</h4>` : ''}
             <div class="table-wrap"><table class="data"><thead><tr><th style="width:44px">포함</th><th>제품명</th><th>모델번호</th><th>입고할 제품</th><th class="r">수량</th><th class="r">카톤/팔레트</th><th>비고</th></tr></thead><tbody>
             ${s.items.map((i) => { const pk = ps.get(i.row); const p = state.products.find((x) => x.id === pk.productId); const mk = diff.marks[i.row];
@@ -270,7 +271,7 @@ export default {
       const m = openModal({
         title: `못 찾은 줄 등록 · 사전 기억 (${rows.length}줄)`, wide: true,
         body: `<p class="td-sub" style="margin-top:0">모델코드가 이미 있는 제품이면 <strong>연결만</strong>, 없으면 <strong>새 제품으로 등록</strong>합니다. 둘 다 엑셀의 모델번호 글자를 제품사전에 기억해서 다음 하역일정부터는 자동으로 찾습니다. 부품처럼 재고로 관리하지 않을 줄은 체크를 빼세요.</p>
-          <div class="table-wrap"><table class="data"><thead><tr><th>등록</th><th>엑셀 모델번호</th><th>모델코드</th><th>새 제품 정보 (제품명 · 브랜드 · 분류)</th></tr></thead>
+          <div class="table-wrap"><table class="data"><thead><tr><th><label style="display:flex;gap:4px;align-items:center;white-space:nowrap" title="모두 선택·해제"><input type="checkbox" data-useall checked aria-label="모두 선택·해제">등록</label></th><th>엑셀 모델번호</th><th>모델코드</th><th>새 제품 정보 (제품명 · 브랜드 · 분류)</th></tr></thead>
           <tbody>${rows.map(rowHtml).join('')}</tbody></table></div>`, // 모델코드 목록은 상세 화면의 unload-products 를 같이 씀
         actions: [{ label: '취소' }, {
           label: '등록하고 사전에 기억', variant: 'primary',
@@ -299,6 +300,7 @@ export default {
       });
       // 창 안 입력: 값 보관, 모델코드가 바뀌면 그 줄 다시 그림(기존 제품이면 새 제품 칸 잠금)
       m.body.addEventListener('change', (e) => {
+        if (e.target.matches('[data-useall]')) { rows.forEach((r) => { r.use = e.target.checked; }); m.body.querySelectorAll('[data-f="use"]').forEach((c) => { c.checked = e.target.checked; }); return; }
         const tr = e.target.closest('tr[data-k]'); if (!tr) return;
         const r = rows[Number(tr.dataset.k)]; const f = e.target.dataset.f;
         if (!f) return;
@@ -343,6 +345,13 @@ export default {
 
     el.addEventListener('click', async (e) => {
       if (e.target.closest('[data-reload]')) { load({ force: true }); return; }
+      // 입고 초안에 모두 포함 / 모두 빼기 (제품을 찾았고 수량이 있는 줄만 포함할 수 있음)
+      const ia = e.target.closest('[data-incall], [data-incnone]');
+      if (ia && curSc && curPicks) {
+        const on = ia.matches('[data-incall]');
+        curSc.items.forEach((i) => { const pk = curPicks.get(i.row); if (!pk) return; const ok = !!state.products.find((x) => x.id === pk.productId) && i.qty > 0; pk.include = on && ok; });
+        drawDetail(); return;
+      }
       const reg = e.target.closest('[data-reg], [data-regall]');
       if (reg && curSc) {
         const items = reg.dataset.reg ? curSc.items.filter((i) => i.row === Number(reg.dataset.reg)) : curSc.items.filter((i) => !i.exact);

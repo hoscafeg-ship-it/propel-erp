@@ -1,7 +1,7 @@
 // 새 제품 등록 창 (입출고·재고이동 등에서 제품관리에 가지 않고 바로 등록)
 import { state } from '../core/state.js';
 import { escapeHtml } from '../utils/formatter.js';
-import { resolve, addMappings } from '../services/dictionaryService.js';
+import { resolve, rememberChoices } from '../services/dictionaryService.js';
 import { quickCreateProducts } from '../services/productService.js';
 import { toast, openModal } from './modal.js';
 import { codeOptions } from './formParts.js';
@@ -41,7 +41,7 @@ export function openNewProductDialog(text = '', onCreated = () => {}, { note = '
         if (!res.created.length) throw new Error(res.errors.map((x) => x.msg).join(' ') || '등록하지 못했습니다.');
         const p = res.created[0];
         if (body.querySelector('[name=remember]')?.checked) {
-          try { await addMappings([{ rawName: name, modelCode: p.groupId }], note); } catch (e) { console.warn('사전 기억 실패', e); }
+          try { await rememberChoices([{ rawName: name, modelCode: p.groupId }], note); } catch (e) { console.warn('사전 기억 실패', e); }
         }
         onCreated(p);
         toast(`새 제품 ${p.groupId}을(를) 등록했습니다.`, 'success');
@@ -50,4 +50,25 @@ export function openNewProductDialog(text = '', onCreated = () => {}, { note = '
     }],
   });
   m.body?.querySelector?.(code ? '[name=name]' : '[name=groupId]')?.focus();
+}
+
+/**
+ * 제품 입력칸 아래에 "목록에 없으면 ＋ 새 제품 등록" 버튼을 붙임.
+ * 등록하면 입력칸에 새 모델코드를 넣고 input 이벤트를 보내서 그 화면의 "찾음" 표시가 바로 바뀜
+ */
+export function newProductLink(input, { note = '입력 화면에서 등록', onCreated = null, label = '목록에 없으면 ＋ 새 제품 등록' } = {}) {
+  if (!input || input.dataset.newprodLinked) return;
+  input.dataset.newprodLinked = '1';
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'link-btn newprod-link'; btn.textContent = label;
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    openNewProductDialog(input.value, (p) => {
+      input.value = p.groupId;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      onCreated?.(p);
+    }, { note });
+  });
+  (input.closest('.field') || input.parentElement).append(btn);
 }

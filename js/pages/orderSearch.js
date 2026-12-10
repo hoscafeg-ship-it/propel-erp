@@ -25,7 +25,7 @@ const statusChip = (o) => {
 };
 
 /** 반품·교환 접수 창 */
-function openRmaForm(order, type, onSaved) {
+export function openRmaForm(order, type, onSaved) {
   const left = order.qty - (order.returnedQty || 0);
   const m = openModal({
     title: `${type} 접수`,
@@ -66,6 +66,7 @@ function openRmaForm(order, type, onSaved) {
     const r = resolve(e.target.value);
     m.body.querySelector('[data-exhint]').textContent = r.product ? r.product.name.slice(0, 40) : '제품을 찾지 못했습니다';
   });
+  if (m.body.querySelector('[name=exModel]')) import('../components/newProduct.js').then(({ newProductLink }) => newProductLink(m.body.querySelector('[name=exModel]'), { note: '교환 접수에서 등록' }));
 }
 
 /** 주문 상세 팝업 + 반품·교환 버튼 */
@@ -115,7 +116,8 @@ export async function openOrderDetail(order, onChanged) {
   m.body.addEventListener('click', (e) => { const a = e.target.closest('[data-txn]'); if (a) { e.preventDefault(); openTxnDetail(a.dataset.txn); } });
 }
 
-export function renderOrderSearch(box) {
+export function renderOrderSearch(box, { q = null, period = null } = {}) {
+  if (q != null) { f.q = q; if (period) f.period = period; }
   box.innerHTML = `
     <div class="card">
       <div class="card-body">

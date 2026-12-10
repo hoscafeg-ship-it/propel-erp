@@ -221,7 +221,7 @@ function mountPc() {
   root.innerHTML = `
     <div class="shell">
       <aside class="sidebar" id="sidebar"></aside>
-      <div class="main"><header class="topbar" id="topbar"></header><main class="page" id="page"></main></div>
+      <div class="main"><header class="topbar" id="topbar"></header><nav class="subnav" id="subnav" aria-label="이 묶음의 화면" hidden></nav><main class="page" id="page"></main></div>
       <div class="scrim" id="scrim"></div>
     </div>`;
   const sidebar = document.getElementById('sidebar');
@@ -246,7 +246,8 @@ async function startDemo() {
     state.user = await fetchProfile();
     const meta = await createDb();
     await seedDemoData();
-    await connectDb(meta);
+    // 가짜 거래가 지난해까지 걸치면 연도별 원장 시트가 새로 생기므로, 만든 뒤의 시트 목록으로 연결
+    await connectDb(await sheetsApi.meta(meta.spreadsheetId));
     await seedDemoScenario();
     await start(meta);
   } catch (err) {

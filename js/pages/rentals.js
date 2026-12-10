@@ -1,9 +1,13 @@
 // 대여 패널 — 회사 "대여 리스트" (장비 한 대 = 품목코드) 기준
 import { state, onStateChange } from '../core/state.js';
+import { offerLabel } from '../components/unitLabel.js';
 import { escapeHtml, fmtNumber, formatPhone, dateString } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
 import { openModal, toast, confirmDialog } from '../components/modal.js';
-import { codeOptions } from '../components/formParts.js';
+import { codeOptions, warehouseOptions } from '../components/formParts.js';
+import { resolve } from '../services/dictionaryService.js';
+import { codeName } from '../services/dbService.js';
+import { allowingNegative } from '../components/stockGuard.js';
 import {
   rentalFleet, startRental, returnRental, loadRentals, loadRentalItems, updateRentalItem, createRentalItem, itemHistory,
   ITEM_FIELDS, CONDITIONS, previewRentalItemImport, applyRentalItemImport, exportRentalSheet, deleteRentalItem, restoreRentalItem,
@@ -71,7 +75,18 @@ function openReturn(x) {
         <label class="field"><span>상태</span><select class="input" name="cond"><option value="정상">정상 → 바로 다시 대여 가능</option><option value="이상">이상 → 검수 대기</option></select></label>
         <label class="field full"><span>이상 내용</span><input class="input" name="symptom" maxlength="200"></label>
       </div>`,
-    actions: [{ label: '취소' }, {
+    actions: [{ label: '닫기' }, {
+      label: '대여 취소 (잘못 등록)', variant: 'danger',
+      async onClick() {
+        const { askReason } = await import('../components/unitActions.js');
+        const why = await askReason(`대여 취소 · ${r.id}`, '장비나 고객을 잘못 골라 등록했을 때 씁니다. 대여 기록은 "취소"로 남고 장비는 다시 대여 가능해집니다. 실제로 돌려받았다면 "반납 처리"를 쓰세요.');
+        if (!why) return false;
+        const { undoStartRental } = await import('../services/undoService.js');
+        await undoStartRental(r, why);
+        toast(`${r.id} 대여를 취소했습니다.`, 'success');
+        return true;
+      },
+    }, {
       label: '반납 처리', variant: 'primary', submit: true,
       async onClick({ body }) { const v = readForm(body); const s = await returnRental(r, { returnedDate: v.date, condition: v.cond, symptom: v.symptom.trim() }); toast(s.inspectionId ? `반납 처리하고 검수로 보냈습니다 (${s.inspectionId}).` : '반납 처리했습니다.', 'success'); return true; },
     }],
@@ -87,7 +102,13 @@ async function openItem(x) {
       ${itemFormHtml(it)}
       <label class="field" style="margin-top:10px"><span>바꾼 이유 (가격·상태 변경 때 이력에 남음)</span><input class="input" data-reason maxlength="200"></label>
       <h3 class="section-title">이력</h3><div data-hist><div class="loading"><div class="spinner"></div></div></div>`,
-    actions: [{ label: '닫기' }, {
+    actions: [{ label: '닫기' }, ...(it.active !== 'N' ? [{
+      label: '중고 자산으로 돌리기',
+      async onClick() { setTimeout(() => openToAsset(it), 0); return true; },
+    }] : []), {
+      label: '물건 카드 (이력·되돌리기)',
+      async onClick() { const { openUnit } = await import('../components/unitView.js'); setTimeout(() => openUnit(it.code), 0); return true; },
+    }, {
       label: '저장', variant: 'primary',
       async onClick({ body }) { await updateRentalItem(it, readForm(body.querySelector('.form-grid')), body.querySelector('[data-reason]').value.trim()); toast('저장했습니다.', 'success'); return true; },
     }],
@@ -106,13 +127,70 @@ async function openItem(x) {
 }
 
 function openNewItem() {
-  openModal({
+  const m = openModal({
     title: '대여 장비 등록', wide: true,
-    body: `<label class="field" style="max-width:280px;margin-bottom:12px"><span>품목코드 <em>*</em></span><input class="input" name="code" placeholder="예: 대여003-007"></label>${itemFormHtml({})}`,
+    body: `<label class="field" style="max-width:280px;margin-bottom:12px"><span>품목코드 <em>*</em></span><input class="input" name="code" placeholder="예: 대여003-007"></label>
+      <div class="card" style="padding:10px 12px;margin-bottom:12px;background:var(--surface-2)">
+        <label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" data-fromstock> 일반 재고에서 꺼내서 대여용으로 씀 (재고 −1)</label>
+        <div class="form-grid" data-stockpart hidden style="margin-top:8px">
+          <label class="field"><span>재고 제품 (모델코드·바코드) *</span><input class="input" data-stockmodel autocomplete="off"><span class="hint" data-stockhint></span></label>
+          <label class="field"><span>꺼낼 창고 *</span><select class="input" data-stockwh>${warehouseOptions()}</select></label>
+        </div>
+        <p class="td-sub" style="margin:6px 0 0">새로 사 온 대여 전용 장비면 체크하지 마세요. 재고에 있던 제품을 대여로 돌리면 체크해야 재고 수량이 맞습니다.</p>
+      </div>${itemFormHtml({})}`,
     actions: [{ label: '취소' }, {
       label: '등록', variant: 'primary', submit: true,
-      async onClick({ body }) { const r = await createRentalItem(readForm(body)); toast(`${r.code}을(를) 등록했습니다.`, 'success'); return true; },
+      async onClick({ body }) {
+        let fromStock = null;
+        if (body.querySelector('[data-fromstock]').checked) {
+          const p = resolve(body.querySelector('[data-stockmodel]').value).product;
+          if (!p) throw new Error('재고에서 꺼낼 제품을 찾지 못했습니다. 모델코드를 확인해 주세요.');
+          fromStock = { productId: p.id, warehouseId: body.querySelector('[data-stockwh]').value };
+        }
+        const r = await allowingNegative((neg) => createRentalItem(readForm(body), { fromStock: fromStock && { ...fromStock, allowNegative: neg } }));
+        toast(`${r.code}을(를) 등록했습니다.`, 'success'); setTimeout(() => offerLabel(r.code, '대여 장비를 등록했습니다.'), 300); return true; },
     }],
+  });
+  bindFromStock(m);
+}
+
+/** 대여를 그만둔 장비 → 중고·리퍼 자산 (팔거나 전시용). 라벨은 대여 장비 라벨 그대로 */
+function openToAsset(it) {
+  const p0 = state.products.find((p) => p.id === it.productId);
+  const m = openModal({
+    title: `중고 자산으로 돌리기 · ${it.code}`,
+    body: `<p style="margin-top:0">대여를 그만두고 이 장비를 판매하거나 전시용으로 쓸 때 씁니다. 장비는 "사용 안 함"이 되고 리퍼·중고 자산으로 새로 보유됩니다. 붙어 있는 라벨(${escapeHtml(it.code)})은 그대로 씁니다.</p>
+      <div class="form-grid">
+        <label class="field"><span>어떤 제품인가요? (모델코드) *</span><input class="input" name="model" value="${escapeHtml(p0?.groupId || it.model || '')}" autocomplete="off"><span class="hint" data-hint></span></label>
+        <label class="field"><span>둘 창고 *</span><select class="input" name="wh">${warehouseOptions()}</select></label>
+        <label class="field"><span>자산 상태</span><select class="input" name="status">${codeOptions('ASSET_STATUS', 'USED', { only: ['USED', 'REFURB', 'DISPLAY', 'ETC'] })}</select></label>
+        <label class="field full"><span>사유</span><input class="input" name="reason" maxlength="200" placeholder="예: 대여 수요 없음, 외관 사용감"></label>
+      </div>`,
+    actions: [{ label: '취소' }, {
+      label: '자산으로 돌리기', variant: 'primary', submit: true,
+      async onClick({ body }) {
+        const v = (n) => body.querySelector(`[name=${n}]`).value.trim();
+        const p = resolve(v('model')).product;
+        if (!p) throw new Error('제품을 찾지 못했습니다. 모델코드를 확인하거나 "새 제품 등록"을 눌러 주세요.');
+        const { convertRentalToAsset } = await import('../services/rentalService.js');
+        const a = await convertRentalToAsset(it, { productId: p.id, warehouseId: v('wh'), status: v('status'), reason: v('reason') });
+        toast(`${it.code} → 자산 ${a.id} (${codeName('ASSET_STATUS', a.status)}). 라벨은 그대로 쓰세요.`, 'success');
+        return true;
+      },
+    }],
+  });
+  const inp = m.body.querySelector('[name=model]');
+  const show = () => { const p = resolve(inp.value).product; m.body.querySelector('[data-hint]').textContent = p ? p.name.slice(0, 40) : (inp.value ? '제품을 찾지 못했습니다' : ''); };
+  inp.addEventListener('input', show); show();
+  import('../components/newProduct.js').then(({ newProductLink }) => newProductLink(inp, { note: '대여 장비 자산 전환에서 등록' }));
+}
+
+function bindFromStock(m) {
+  const box = m.body.querySelector('[data-fromstock]'); if (!box) return;
+  box.addEventListener('change', () => { m.body.querySelector('[data-stockpart]').hidden = !box.checked; });
+  m.body.querySelector('[data-stockmodel]').addEventListener('input', (e) => {
+    const p = resolve(e.target.value).product;
+    m.body.querySelector('[data-stockhint]').textContent = p ? `${p.name.slice(0, 30)} · 재고 ${state.stock.filter((x) => x.productId === p.id).reduce((a, x) => a + x.qty, 0)}개` : (e.target.value ? '제품을 찾지 못했습니다' : '');
   });
 }
 

@@ -9,16 +9,17 @@ import { loadAssets, registerAssets, changeStatus, moveAsset, closeAsset, return
 import { codeName } from '../services/dbService.js';
 import { resolve } from '../services/dictionaryService.js';
 import { toCsv, downloadText } from '../utils/exporter.js';
-import { printAssetLabels } from '../components/assetLabel.js';
+import { printLabelsFor, offerLabel } from '../components/unitLabel.js';
 
 const f = { q: '', status: '', state: '보유', wh: '' };
+let pidF = ''; // 재고 화면에서 눌러 들어온 경우: 그 제품 자산만
 let page = 1;
 let unsubscribe = null;
 const STATUS_CHIP = { NEW: 'ok', REFURB: 'info', USED: 'info', DISPLAY: 'warn', DISPOSED: 'mute', SAMPLE: 'warn', MISSING_PART: 'danger', ETC: 'mute' };
 const statusChip = (s) => `<span class="chip ${STATUS_CHIP[s] || 'mute'}">${escapeHtml(codeName('ASSET_STATUS', s))}</span>`;
 
 function openRegister() {
-  openModal({
+  const productInput = openModal({
     title: '자산 등록',
     body: `<div class="form-grid">
       <label class="field full"><span>들어온 경로</span><select class="input" name="source"><option value="CONVERT">일반재고에서 전환 (반품 리퍼, 전시용 등 · 일반재고가 줄어듦)</option><option value="PURCHASE">외부에서 입고 (중고 매입 등 · 일반재고 변화 없음)</option></select></label>
@@ -37,24 +38,22 @@ function openRegister() {
         if (!r.product) throw new Error('제품을 찾지 못했습니다. 모델코드나 제품명을 확인해 주세요.');
         const created = await allowingNegative((neg) => registerAssets({ productId: r.product.id, warehouseId: v('wh'), status: v('status'), qty: Math.floor(Number(v('qty'))), source: v('source'), identifier: v('identifier').trim(), reason: v('reason').trim(), allowNegative: neg }));
         toast(`자산 ${created.length}건을 등록했습니다 (${created[0].id}${created.length > 1 ? ` 외 ${created.length - 1}` : ''}).`, 'success');
+        setTimeout(() => offerLabel(created.map((a) => a.id), '리퍼·중고·전시 자산으로 등록했습니다.'), 300);
         return true;
       },
     }],
-  }).body.querySelector('[name=product]').addEventListener('input', (e) => {
+  }).body.querySelector('[name=product]');
+  import('../components/newProduct.js').then(({ newProductLink }) => newProductLink(productInput, { note: '자산 등록에서 등록' }));
+  productInput.addEventListener('input', (e) => {
     const r = resolve(e.target.value);
     const hint = e.target.closest('.field').querySelector('[data-found]');
     hint.textContent = r.product ? `${r.product.name}` : (e.target.value ? '제품을 찾지 못했습니다' : '');
   });
 }
 
-/** 라벨 용지 고르고 인쇄 */
+/** 라벨 인쇄: 물건 라벨(A4 한 장 = 한 개)로 통일. 반품에서 나온 리퍼는 처음 반품 라벨 그대로 */
 function chooseSizeAndPrint(list) {
-  openModal({
-    title: `자산 라벨 인쇄 (${list.length}장)`,
-    body: `<p class="td-sub" style="margin-top:0">라벨에는 자산번호 바코드(스캐너용)와 QR 코드가 들어갑니다. <strong>휴대폰 카메라로 QR을 찍으면</strong> 이 프로그램이 열리고 그 자산의 상태·창고·이력이 보입니다.</p>
-      <label class="field"><span>용지</span><select class="input" name="size"><option value="label">라벨지 100×60mm (1장에 1개)</option><option value="a4">A4 (1장에 8개, 잘라서 붙이기)</option></select></label>`,
-    actions: [{ label: '취소' }, { label: '인쇄', variant: 'primary', submit: true, onClick: async ({ body }) => { await printAssetLabels(list, body.querySelector('[name=size]').value); return true; } }],
-  });
+  printLabelsFor(list.map((a) => a.id)).catch((e) => toast(e.message, 'error'));
 }
 
 async function openDetail(asset) {
@@ -123,6 +122,19 @@ async function openDetail(asset) {
           toast(`복귀를 취소했습니다. 자산 ${asset.id}은(는) 다시 보유 중이고, 일반재고에서 1개 뺐습니다 (취소 거래 ${res.txnId}).`, 'success');
           return true;
         },
+      }] : []),
+      ...(asset.closeReason === '판매' ? [{
+        label: '판매 취소', variant: 'danger',
+        async onClick() {
+          const { askReason } = await import('../components/unitActions.js');
+          const why = await askReason(`판매 취소 · ${asset.id}`, '잘못 판매 처리했거나 발송 전에 주문이 취소됐을 때 씁니다. 자산은 다시 "보유"가 되고 판매 주문 상세는 "판매 취소"로 남습니다. 손님이 받은 뒤 돌려보낸 경우는 반품으로 접수하세요.');
+          if (!why) return false;
+          const { undoAssetSale } = await import('../services/undoService.js');
+          await undoAssetSale(asset, why);
+          await loadAssets(true);
+          toast(`판매를 취소했습니다. 자산 ${asset.id}은(는) 다시 보유 중입니다.`, 'success');
+          return true;
+        },
       }] : [])],
   });
   const actionSel = m.body.querySelector('[name=action]');
@@ -135,6 +147,10 @@ async function openDetail(asset) {
 export default {
   title: '리퍼·중고 자산',
   async render(el, params) {
+    // 재고 화면 "자산" 숫자에서 들어옴: #/assets?pid=제품ID&status=REFURB&wh=창고ID
+    pidF = params?.get?.('pid') || '';
+    if (pidF) { page = 1; f.q = ''; f.state = '보유'; f.status = params.get('status') || ''; f.wh = params.get('wh') || ''; }
+    const pidName = () => { const p = state.products.find((x) => x.id === pidF); return p ? (p.groupId || p.name) : pidF; };
     el.innerHTML = `
       <div class="page-head"><div><h2>리퍼·중고 자산</h2><p>리퍼, 중고, 전시, 샘플처럼 한 개씩 상태를 따로 관리하는 물건입니다. 판매용 일반재고 합계에는 들어가지 않습니다.</p></div><span class="spacer"></span>
         <button class="btn" data-csv>엑셀 다운로드</button><button class="btn" data-labels title="지금 목록에 보이는 자산 라벨을 한 번에 인쇄">라벨 인쇄</button><button class="btn primary" data-new>자산 등록</button></div>
@@ -145,14 +161,18 @@ export default {
           <select class="input" name="status">${codeOptions('ASSET_STATUS', '', { allLabel: '전체 상태' })}</select>
           <select class="input" name="state"><option value="보유">보유 중</option><option value="종료">종료</option><option value="">전체</option></select>
           <select class="input" name="wh">${warehouseOptions('', { all: true, includeInactive: true })}</select>
+          ${pidF ? `<button class="chip info" type="button" data-clearpid title="모든 제품 자산 보기">${escapeHtml(pidName())} 자산만 ✕</button>` : ''}
         </div>
         <div data-table><div class="loading"><div class="spinner"></div></div></div>
       </div>`;
     el.querySelector('[name=state]').value = f.state;
+    el.querySelector('[name=status]').value = f.status;
+    el.querySelector('[name=wh]').value = f.wh;
+    el.querySelector('[name=q]').value = f.q;
     await loadAssets();
     const list = () => {
       const q = f.q.trim().toLowerCase();
-      return (state.assets || []).filter((a) => (!f.status || a.status === f.status) && (!f.state || a.state === f.state) && (!f.wh || a.warehouseId === f.wh)
+      return (state.assets || []).filter((a) => (!pidF || a.productId === pidF) && (!f.status || a.status === f.status) && (!f.state || a.state === f.state) && (!f.wh || a.warehouseId === f.wh)
         && (!q || [a.id, a.identifier, productLabel(a.productId), state.products.find((p) => p.id === a.productId)?.groupId].some((v) => String(v || '').toLowerCase().includes(q))))
         .sort((a, b) => b.id.localeCompare(a.id));
     };
@@ -181,6 +201,8 @@ export default {
     draw();
     el.querySelector('.toolbar').addEventListener('input', (e) => { if (e.target.name in f) { f[e.target.name] = e.target.value; page = 1; draw(); } });
     el.addEventListener('click', (e) => {
+      const cp = e.target.closest('[data-clearpid]');
+      if (cp) { pidF = ''; cp.remove(); page = 1; draw(); return; }
       if (e.target.closest('[data-new]')) openRegister();
       if (e.target.closest('[data-labels]')) { const l = list(); if (!l.length) toast('인쇄할 자산이 없습니다.', 'error'); else chooseSizeAndPrint(l); }
       const o = e.target.closest('[data-open]');

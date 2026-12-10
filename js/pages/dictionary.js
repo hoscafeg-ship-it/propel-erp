@@ -5,10 +5,10 @@ import { escapeHtml, fmtNumber } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
 import { openModal, toast, confirmDialog } from '../components/modal.js';
 import { codeOptions } from '../components/formParts.js';
-import { resolve, addMappings, removeMapping, parseDictionaryFile, previewImport, applyImport, bulkMappingPreview, namesOfModel, exportProductMapJs } from '../services/dictionaryService.js';
+import { resolve, addMappings, removeMapping, parseDictionaryFile, previewImport, applyImport, bulkMappingPreview, namesOfModel, exportProductMapJs, parsePastedPairs, refreshCatalog, rememberChoices } from '../services/dictionaryService.js';
 import { codeName } from '../services/dbService.js';
 import { kindOf } from '../services/productService.js';
-import { readTableFile, parseDelimited } from '../utils/fileReader.js';
+import { readTableFile } from '../utils/fileReader.js';
 import { toCsv, downloadText } from '../utils/exporter.js';
 
 const f = { view: 'model', q: '', category: '', brand: '', kind: '', link: '' };
@@ -76,19 +76,30 @@ function openBulk() {
         <div class="card kpi"><div class="label">이미 있음</div><div class="value num">${pv.exists.length}</div></div>
         <div class="card kpi ${pv.conflict.length ? 'alert' : ''}"><div class="label">다른 모델로 등록됨</div><div class="value num">${pv.conflict.length}</div></div>
         <div class="card kpi ${pv.unknown.length + pv.invalid.length ? 'alert' : ''}"><div class="label">모르는 모델·오류</div><div class="value num">${pv.unknown.length + pv.invalid.length}</div></div></div>
-      ${pv.conflict.length ? `<div class="notice warn">이미 다른 모델로 연결된 상품명은 바꾸지 않습니다. 바꾸려면 기존 연결을 먼저 해제하세요.</div><div class="table-wrap"><table class="data"><tbody>${list(pv.conflict, (x) => `<tr><td class="raw-name">${escapeHtml(x.rawName)}</td><td>지금 ${escapeHtml(x.current)} · 요청 ${escapeHtml(x.modelCode)}</td></tr>`)}</tbody></table></div>` : ''}
+      ${pv.conflict.length ? `<div class="notice warn"><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" data-overwrite> 이미 다른 모델로 연결된 ${pv.conflict.length}건도 이 목록에 적힌 모델로 바꾸기</label><div class="td-sub" style="margin-top:4px">체크하지 않으면 그대로 둡니다. 바꾸면 예전 모델은 출처 칸에 "(이전 …)"으로 남습니다.</div></div><div class="table-wrap"><table class="data"><tbody>${list(pv.conflict, (x) => `<tr><td class="raw-name">${escapeHtml(x.rawName)}</td><td>지금 ${escapeHtml(x.current)} · 요청 ${escapeHtml(x.modelCode)}</td></tr>`)}</tbody></table></div>` : ''}
       ${pv.unknown.length ? `<div class="notice error">제품마스터에 없는 모델코드입니다. 제품을 먼저 등록하세요.</div><div class="table-wrap"><table class="data"><tbody>${list(pv.unknown, (x) => `<tr><td>${x.rowNo}행</td><td class="raw-name">${escapeHtml(x.rawName)}</td><td>${escapeHtml(x.codeText)}</td></tr>`)}</tbody></table></div>` : ''}
       ${pv.invalid.length ? `<div class="table-wrap"><table class="data"><tbody>${list(pv.invalid, (x) => `<tr><td>${x.rowNo}행</td><td class="raw-name">${escapeHtml(x.rawName || x.codeText)}</td><td>${escapeHtml(x.msg)}</td></tr>`)}</tbody></table></div>` : ''}
-      ${pv.add.length ? `<div class="actions-bar"><span class="spacer"></span><button class="btn primary" type="button" data-apply>${pv.add.length}건 등록</button></div>` : ''}`;
-    box.querySelector('[data-apply]')?.addEventListener('click', async (ev) => {
+      ${pv.add.length || pv.conflict.length ? `<div class="actions-bar"><span class="spacer"></span><button class="btn primary" type="button" data-apply ${pv.add.length ? '' : 'disabled'}>${pv.add.length}건 등록</button></div>` : ''}`;
+    const ow = box.querySelector('[data-overwrite]');
+    const apply = box.querySelector('[data-apply]');
+    ow?.addEventListener('change', () => {
+      apply.textContent = `${pv.add.length}건 등록${ow.checked ? ` + ${pv.conflict.length}건 바꾸기` : ''}`;
+      apply.disabled = !pv.add.length && !ow.checked;
+    });
+    apply?.addEventListener('click', async (ev) => {
       ev.target.disabled = true;
-      try { const n = await addMappings(pv.add, '일괄 등록'); toast(`사전에 ${n}건 등록했습니다.`, 'success'); m.close(); } catch (err) { m.setError(err.message); ev.target.disabled = false; }
+      try {
+        const n = ow?.checked
+          ? await rememberChoices([...pv.add, ...pv.conflict.map((x) => ({ rawName: x.rawName, modelCode: x.modelCode }))], '일괄 등록')
+          : await addMappings(pv.add, '일괄 등록');
+        toast(`사전에 ${n}건 ${ow?.checked ? '등록·변경' : '등록'}했습니다.`, 'success'); m.close();
+      } catch (err) { m.setError(err.message); ev.target.disabled = false; }
     });
   };
   m.body.querySelector('[data-check]').addEventListener('click', () => {
     const text = m.body.querySelector('[data-text]').value;
-    const rows = text.includes('\t') || text.includes(',') ? parseDelimited(text) : text.split(/\r?\n/).filter(Boolean).map((l) => { const i = l.lastIndexOf(' '); return [l.slice(0, i), l.slice(i + 1)]; });
-    show(rows.map((r) => r.map((c) => String(c).trim())));
+    // 줄마다 따로: 엑셀 줄(탭)과 "상품명, 모델코드" 줄을 섞어도 되고, 상품명 안 쉼표는 그대로 (맨 뒤가 모델코드)
+    show(parsePastedPairs(text));
   });
   m.body.querySelector('[data-file]').addEventListener('change', async (e) => {
     const file = e.target.files[0]; e.target.value = '';
@@ -103,8 +114,12 @@ function openImportPreview(preview) {
     title: '제품사전 가져오기 확인', wide: true,
     body: `<div class="kpis">
         <div class="card kpi"><div class="label">사전 항목</div><div class="value num">${fmtNumber(preview.newEntries)}</div><div class="sub">새로 추가 · 이미 있음 ${fmtNumber(preview.existingEntries)}</div></div>
+        <div class="card kpi ${preview.changed.length ? 'alert' : ''}"><div class="label">바뀐 연결</div><div class="value num">${fmtNumber(preview.changed.length)}</div><div class="sub">사전과 다른 모델로 적힘</div></div>
         <div class="card kpi"><div class="label">모델</div><div class="value num">${fmtNumber(preview.models)}</div></div>
         <div class="card kpi"><div class="label">새로 만들 제품</div><div class="value num">${fmtNumber(preview.newProducts.length)}</div></div></div>
+      ${preview.changed.length ? `<div class="notice warn"><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" data-overwrite> 바뀐 연결 ${fmtNumber(preview.changed.length)}건도 파일대로 바꾸기</label>
+        <div class="td-sub" style="margin-top:4px">편집기에서 고친 파일이면 체크하세요. 예전에 내보낸 옛 파일이면 체크하지 마세요 (이 화면에서 고친 연결이 옛날로 돌아갑니다).</div>
+        <div class="table-wrap" style="margin-top:8px"><table class="data"><thead><tr><th>상품명</th><th>지금 사전</th><th>파일</th></tr></thead><tbody>${preview.changed.slice(0, 20).map((x) => `<tr><td class="raw-name">${escapeHtml(x.rawName)}</td><td>${escapeHtml(x.from)}</td><td><strong>${escapeHtml(x.to)}</strong></td></tr>`).join('')}</tbody></table></div>${preview.changed.length > 20 ? `<div class="td-sub">외 ${fmtNumber(preview.changed.length - 20)}건</div>` : ''}</div>` : ''}
       ${preview.newBrands?.length ? `<div class="notice">코드표에 없는 브랜드 ${preview.newBrands.length}개를 새로 추가합니다: ${escapeHtml(preview.newBrands.join(', '))}</div>` : ''}
       ${preview.newProducts.length ? `<p>브랜드와 악세사리 여부는 사전의 모델 정보(PRODUCT_CODE_INFO)를 쓰고, 없으면 상품명에서 추정합니다. 분류·이름은 추정값이니 가져온 뒤 제품관리에서 고쳐 주세요.</p>
       <div class="table-wrap"><table class="data"><thead><tr><th>모델코드</th><th>브랜드</th><th>분류</th><th>추정 제품명</th></tr></thead><tbody>
@@ -112,7 +127,11 @@ function openImportPreview(preview) {
       </tbody></table></div>` : '<div class="notice">새로 만들 제품은 없습니다. 사전 항목만 추가합니다.</div>'}`,
     actions: [{ label: '취소' }, {
       label: '가져오기', variant: 'primary', submit: true,
-      async onClick() { const r = await applyImport(preview); toast(`제품 ${r.createdProducts}개, 사전 ${r.addedEntries}건을 추가했습니다.`, 'success'); return true; },
+      async onClick({ body }) {
+        const overwrite = !!body.querySelector('[data-overwrite]')?.checked;
+        const r = await applyImport(preview, { overwrite });
+        toast(`제품 ${r.createdProducts}개, 사전 ${r.addedEntries}건을 추가했습니다.${r.changedEntries ? ` 연결 ${r.changedEntries}건을 파일대로 바꿨습니다.` : ''}`, 'success'); return true;
+      },
     }],
   });
 }
@@ -177,18 +196,30 @@ export default {
       }
     };
     draw();
+    // 다른 사람이 그사이 바꾼 연결도 보이도록 들어올 때 한 번 다시 읽음
+    refreshCatalog({ maxAgeMs: 15000 }).then((changed) => { if (changed && el.isConnected) draw(); }).catch(() => {});
     el.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) { f.view = b.dataset.view; page = 1; draw(); } });
     el.querySelector('.toolbar').addEventListener('input', (e) => { if (e.target.name in f) { f[e.target.name] = e.target.value; page = 1; draw(); } });
+    el.querySelector('[data-test-result]').addEventListener('click', async (e) => {
+      if (!e.target.closest('[data-newfromtest]')) return;
+      const input = el.querySelector('[data-test]');
+      const { openNewProductDialog } = await import('../components/newProduct.js');
+      openNewProductDialog(input.value, () => { input.dispatchEvent(new Event('input', { bubbles: true })); draw(); }, { note: '제품사전에서 등록' });
+    });
     el.querySelector('[data-test]').addEventListener('input', (e) => {
       const r = resolve(e.target.value);
       el.querySelector('[data-test-result]').innerHTML = !e.target.value.trim() ? '' : r.product
         ? `<span class="match ${r.method === '사전 일치' ? 'm-dict' : 'm-guess'}">${escapeHtml(r.method)}</span> → <button class="model-link" data-model="${escapeHtml(r.modelCode)}">${escapeHtml(r.modelCode)}</button> · ${escapeHtml(r.product.name)}`
-        : `<span class="match m-none">${r.candidates ? `후보 여러 개: ${escapeHtml(r.candidates.join(', '))}` : r.modelCode ? `모델 ${escapeHtml(r.modelCode)}은 제품마스터에 없음` : '찾지 못함'}</span>`;
+        : `<button type="button" class="btn xs" data-newfromtest>＋ 새 제품으로 등록</button> <span class="match m-none">${r.candidates ? `후보 여러 개: ${escapeHtml(r.candidates.join(', '))}` : r.modelCode ? `모델 ${escapeHtml(r.modelCode)}은 제품마스터에 없음` : '찾지 못함'}</span>`;
     });
     el.querySelector('[data-import]').addEventListener('change', async (e) => {
       const file = e.target.files[0]; e.target.value = '';
       if (!file) return;
-      try { openImportPreview(previewImport(parseDictionaryFile(await file.text()))); } catch (err) { toast(err.message, 'error'); }
+      try {
+        const parsed = parseDictionaryFile(await file.text());
+        await refreshCatalog({ force: true }); // 지금 사전과 비교하므로 최신으로
+        openImportPreview(previewImport(parsed));
+      } catch (err) { toast(err.message, 'error'); }
     });
     el.addEventListener('click', async (e) => {
       const ml = e.target.closest('[data-model]');

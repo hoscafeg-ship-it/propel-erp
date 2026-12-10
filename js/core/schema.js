@@ -180,6 +180,8 @@ export const COLUMNS = {
     c('location', '위치'), c('priceDay', '대여비(일)'), c('price3Day', '대여비(3일)'), c('priceMonth', '대여비(월)'), c('deposit', '보증금'),
     c('carrier', '택배사'), c('shipFee', '배송비'), c('shipFeeOut', '배송비(출고)'), c('shipFeeReturn', '배송비(반납)'), c('note', '비고'),
     c('condition', '장비상태'), c('active', '사용여부'), ...AUDIT,
+    // 추가 (맨 뒤에만): 일반 재고에서 꺼내 대여 장비로 만든 경우 그 제품·거래, 중고 자산으로 돌린 경우 그 자산
+    c('productId', '연결제품ID'), c('stockTxnId', '재고전환거래ID'), c('closeAssetId', '전환자산ID'),
   ],
   // 연도별 보관 때 남기는 연말 재고 (그해까지 누적). 재고 재계산 = 가장 최근 이월재고 + 그 뒤 원장
   [SHEET.CARRY]: [
@@ -242,7 +244,7 @@ export const SEED = {
     ['TXN_TYPE', 'OUT_REPAIR', '수리 출고', 16], ['TXN_TYPE', 'OUT_RENTAL', '대여 출고', 17],
     ['TXN_TYPE', 'TRF_OUT', '창고 이동 출발', 21], ['TXN_TYPE', 'TRF_IN', '창고 이동 도착', 22],
     ['TXN_TYPE', 'ADJ_PLUS', '재고조정 증가', 31], ['TXN_TYPE', 'ADJ_MINUS', '재고조정 감소', 32],
-    ['TXN_TYPE', 'CNV_TO_ASSET', '자산 전환', 41], ['TXN_TYPE', 'CNV_FROM_ASSET', '자산에서 복귀', 42],
+    ['TXN_TYPE', 'CNV_TO_ASSET', '자산 전환', 41], ['TXN_TYPE', 'CNV_FROM_ASSET', '자산에서 복귀', 42], ['TXN_TYPE', 'CNV_TO_RENTAL', '대여 장비 전환', 43],
     ['TXN_TYPE', 'CXL', '취소 역거래', 51],
     ['ADJ_REASON', 'AR01', '실사 차이', 1], ['ADJ_REASON', 'AR02', '파손', 2], ['ADJ_REASON', 'AR03', '분실', 3],
     ['ADJ_REASON', 'AR04', '오입력 정정', 4], ['ADJ_REASON', 'AR05', '기초재고', 5], ['ADJ_REASON', 'AR99', '기타', 99],

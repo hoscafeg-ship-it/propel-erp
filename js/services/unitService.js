@@ -30,8 +30,11 @@ const day = (v) => String(v || '').slice(0, 10);
 let cache = null; // { at, units: [], index: Map<번호, unit> }
 
 /** 필요한 기록을 읽음. force = 시트에서 새로 읽기 (다른 사람이 바꾼 것 반영) */
+const srcNow = () => [state.rma, state.inspections, state.repairs, state.assets, state.rentals, state.rentalItems];
 export async function loadUnits(force = false) {
-  if (cache && !force) return cache;
+  // 이 화면에서 기록을 바꿨으면(반품 접수·검수 등 → 그 목록이 새 배열로 바뀜) 시트를 다시 읽지 않고 다시 묶음
+  if (cache && !force && srcNow().every((x, i) => x === cache.src[i])) return cache;
+  const keepAt = cache && !force ? cache.at : null;
   let rma; let insps; let repairs; let assets; let rentals; let items;
   if (force) {
     // 새로 읽을 때는 7개 시트를 한 번의 요청으로 (자동 새로고침이 가볍도록)
@@ -42,7 +45,8 @@ export async function loadUnits(force = false) {
     [rma, insps, repairs, assets, rentals, items] = await Promise.all([loadRma(), loadInspections(), loadRepairs(), loadAssets(), loadRentals(), loadRentalItems()]);
   }
   cache = build({ rma, insps, repairs: repairs || [], assets: assets || [], rentals, items });
-  cache.at = new Date();
+  cache.at = keepAt || new Date(); // 다시 묶기만 했으면 "몇 초 전 기준"은 마지막으로 시트를 읽은 때
+  cache.src = srcNow();
   return cache;
 }
 export const unitsLoadedAt = () => cache?.at || null;
@@ -68,8 +72,10 @@ function build({ rma, insps, repairs, assets, rentals, items }) {
     const rs = rentals.filter((x) => x.itemCode === it.code);
     const qs = insps.filter((q) => q.sourceType === '대여' && q.assetId === it.code);
     const ss = repairs.filter((s) => s.itemCode === it.code || qs.some((q) => q.id === s.inspectionId));
-    const u = { id: it.code, kind: '대여', productId: '', title: [it.item, it.model].filter(Boolean).join(' '), rma: null, insps: qs, repairs: ss, assets: [], rentals: rs, item: it };
-    units.push(u); reg(u, it.code, rs.map((x) => x.id), qs.map((q) => q.id), ss.map((s) => s.id));
+    const as = it.closeAssetId && assetById.get(it.closeAssetId) ? [assetById.get(it.closeAssetId)] : [];
+    as.forEach((a) => usedAsset.add(a.id));
+    const u = { id: it.code, kind: '대여', productId: it.productId || as[0]?.productId || '', title: [it.item, it.model].filter(Boolean).join(' '), rma: null, insps: qs, repairs: ss, assets: as, rentals: rs, item: it };
+    units.push(u); reg(u, it.code, rs.map((x) => x.id), qs.map((q) => q.id), ss.map((s) => s.id), as.map((a) => a.id));
   });
   // 3. 반품에서 오지 않은 리퍼·중고·전시 자산: 자산번호가 라벨 번호
   assets.filter((a) => !usedAsset.has(a.id)).forEach((a) => {
@@ -87,6 +93,11 @@ function statusOf(u) {
   const liveAsset = u.assets.find((a) => a.state !== '종료');
   if (u.kind === '대여') {
     const it = u.item; const active = u.rentals.find((x) => x.status === '대여중');
+    if (it.closeAssetId) {
+      const a = u.assets[0];
+      if (a && a.state !== '종료') return { phase: 'ready', status: `${codeName('ASSET_STATUS', a.status)} 보유 (대여 장비에서) · ${whName(a.warehouseId)}`, next: [{ label: '판매·이동', href: `#/assets?open=${a.id}` }] };
+      return { phase: 'done', status: `자산 ${it.closeAssetId} ${a?.closeReason || '종료'}`, next: [] };
+    }
     if (it.condition === '폐기' || it.active === 'N') return { phase: 'done', status: '폐기·사용 중지', next: [] };
     if (active) { const late = active.dueDate && active.dueDate < dateString(); return { phase: 'rented', status: late ? `반납 지남 (예정 ${active.dueDate})` : `대여 중 · ${active.renter || ''} (반납 ${active.dueDate || '-'})`, late, next: [{ label: '반납 처리', href: '#/rentals' }] }; }
     if (waitInsp) return { phase: 'inspect', status: `검수 대기 · ${waitInsp.symptom || ''}`, next: [{ label: '검수 판정', href: `#/inspections?open=${waitInsp.id}` }] };
@@ -103,9 +114,9 @@ function statusOf(u) {
     if (r.status === '입고완료') return { phase: 'done', status: r.condition === '정상' ? `정상 입고 → ${whName(r.receivedWarehouseId)} 재고` : '입고 완료', next: [{ label: '반품 건 보기', href: `#/returns?open=${r.id}` }] };
     const endAsset = u.assets.find((a) => a.state === '종료');
     if (endAsset) return { phase: 'done', status: `자산 종료 · ${endAsset.closeReason || ''}`, next: [] };
-    const doneRepair = u.repairs[u.repairs.length - 1];
+    const doneRepair = u.repairs.filter((s) => s.status !== '취소').pop();
     if (doneRepair) return { phase: 'done', status: `수리 끝 · ${repairResultLabel(doneRepair.result)}`, next: [] };
-    const doneInsp = u.insps[u.insps.length - 1];
+    const doneInsp = u.insps.filter((q) => q.status === '완료').pop();
     if (doneInsp) return { phase: 'done', status: `검수 끝 · ${INSP_LABEL[doneInsp.result] || doneInsp.result}`, next: [] };
     return { phase: 'done', status: r.status, next: [{ label: '반품 건 보기', href: `#/returns?open=${r.id}` }] };
   }
@@ -118,34 +129,47 @@ const whName = (id) => state.warehouses.find((w) => w.id === id)?.name || '';
 /** 시간순 이력 (기록에 있는 날짜만으로). 자산 상세 이력·대여 장비 변경 이력은 detailEvents 에서 더함 */
 function eventsOf(u) {
   const ev = [];
-  const add = (at, what, detail = '', ref = '') => { if (at) ev.push({ at: String(at).slice(0, 16), what, detail, ref }); };
+  // 같은 날 안에서는 실제 진행 순서(접수 → 대여 → 검수 → 수리 → 자산 → 반품 마감)대로: 시각이 없는 기록이 많아서 넣은 순서를 씀
+  const add = (at, what, detail = '', ref = '') => { if (at) ev.push({ at: String(at).slice(0, 16), what, detail, ref, seq: ev.length }); };
+  let rmaEnd = null;
   const r = u.rma;
   if (r) {
     add(r.acceptDate, `${r.type} 접수`, [codeName('RETURN_REASON', r.reasonCode), r.reason].filter(Boolean).join(' · '), r.id);
     add(r.pickupDate, '회수 요청', r.progress || '', r.id);
     add(r.shippedAt, '교환품 발송', r.shipTxnId || '', r.id);
     add(r.arrivedDate, '입고', [r.condition, whName(r.receivedWarehouseId)].filter(Boolean).join(' · '), r.id);
-    if (['처리완료', '취소'].includes(r.status)) add(r.doneDate, r.status === '취소' ? '접수 취소' : '반품 처리 완료', r.disposition || '', r.id);
+    if (['처리완료', '취소'].includes(r.status)) rmaEnd = () => add(r.doneDate, r.status === '취소' ? '접수 취소' : '반품 처리 완료', r.disposition || '', r.id);
   }
+  if (u.item) add(u.item.createdAt, '대여 장비 등록', u.item.stockTxnId ? `일반 재고에서 꺼냄 (${u.item.stockTxnId})` : '', u.item.code);
   u.rentals.forEach((x) => {
     add(x.startDate, '대여 시작', `${x.renter || ''} · 반납 예정 ${x.dueDate || '-'}`, x.id);
     add(x.returnedDate, '반납', x.returnCondition || '', x.id);
+    if (x.status === '취소') add(x.updatedAt, '대여 취소', `${(x.memo || '').split(' / ').pop()} · ${x.updatedBy || ''}`, x.id);
   });
   u.insps.forEach((q) => {
     add(q.createdAt, '검수 대기 등록', q.symptom || '', q.id);
     if (q.status === '완료') add(q.inspectedAt, '검수 판정', `${INSP_LABEL[q.result] || q.result}${q.inspector ? ` · ${q.inspector}` : ''}`, q.id);
+    if (q.status === '취소') add(q.updatedAt, '검수 취소 (입고 되돌림)', `${q.memo || ''} · ${q.updatedBy || ''}`, q.id);
+    if (q.status === '대기' && /되돌림/.test(q.memo || '')) add(q.updatedAt, '검수 판정 되돌림', `${(q.memo || '').split(' / ').pop()} · ${q.updatedBy || ''}`, q.id);
   });
   u.repairs.forEach((s) => {
     add(s.acceptDate || s.createdAt, '수리 접수', s.symptom || '', s.id);
     (state.repairParts || []).filter((p) => p.repairId === s.id).forEach((p) => { add(p.orderDate, '부품 발주', `${p.name} ${p.qty}개`, s.id); add(p.arrivedDate, '부품 도착', p.name, s.id); });
-    add(s.repairedDate, '수리 완료', s.content || '', s.id);
+    if (s.status === '취소') add(s.updatedAt, '수리 취소 (판정 되돌림)', s.updatedBy || '', s.id);
+    add(s.repairedDate, '수리 완료', [s.content, s.repairer].filter(Boolean).join(' · '), s.id);
     if (['완료', '수리불가'].includes(s.status)) add(s.doneDate, s.status === '수리불가' ? '수리 불가' : '판매 처리', repairResultLabel(s.result), s.id);
   });
   u.assets.forEach((a) => {
     add(a.createdAt, '자산 등록', `${codeName('ASSET_STATUS', a.status)} · ${whName(a.warehouseId)}`, a.id);
     if (a.state === '종료') add(a.closedAt, '자산 종료', a.closeReason || '', a.id);
   });
-  return ev.sort((a, b) => a.at.localeCompare(b.at));
+  rmaEnd?.();
+  return sortEvents(ev);
+}
+
+/** 날짜순, 같은 날이면 진행 순서(seq)대로 */
+export function sortEvents(ev) {
+  return ev.map((e, i) => ({ ...e, seq: e.seq ?? 1000 + i })).sort((a, b) => a.at.slice(0, 10).localeCompare(b.at.slice(0, 10)) || a.seq - b.seq);
 }
 
 /** 상세 화면용: 자산 이력·대여 장비 변경 이력까지 읽어 합침 */
@@ -157,7 +181,7 @@ export async function detailEvents(u) {
   if (u.item) {
     try { (await itemHistory(u.item.code)).logs.filter((h) => !/대여|반납/.test(h.event)).slice(0, 30).forEach((h) => ev.push({ at: String(h.at).slice(0, 16), what: h.event, detail: [h.field, h.before && `${h.before} → ${h.after}`, h.reason].filter(Boolean).join(' · '), ref: h.code })); } catch { /* 이력 없이 */ }
   }
-  return ev.sort((a, b) => a.at.localeCompare(b.at));
+  return sortEvents(ev);
 }
 
 /** 스캔·입력한 글자 → 라벨 번호. QR 주소(…#/units?id=R000001, …?open=A000001)나 번호 그대로 모두 받음 */

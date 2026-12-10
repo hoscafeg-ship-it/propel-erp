@@ -79,7 +79,7 @@ function openRepair(id) {
             <td class="r num">${x.unitCost ? won(x.unitCost * x.qty) : '–'}</td></tr>`; }).join('')}
           </tbody></table></div>` : `<p class="td-sub">${open ? '필요한 부품을 아래에서 추가하세요. 같은 곳에 함께 주문하는 부품은 여러 줄을 골라 한 번에 발주·도착 처리할 수 있습니다.' : '사용한 부품이 없습니다.'}</p>`}
         ${open && parts.some((x) => ['발주필요', '발주', '재고'].includes(x.state)) ? `
-          <div class="rbatch-head td-sub">왼쪽 칸에서 줄을 고른 뒤 처리하세요 · 고른 줄 <strong data-selcount>${sel.size}</strong>개 <button type="button" class="btn sm" data-act="cancelpart" style="margin-left:8px">고른 줄 빼기</button></div>
+          <div class="rbatch-head td-sub">왼쪽 칸에서 줄을 고른 뒤 처리하세요 · 고른 줄 <strong data-selcount>${sel.size}</strong>개 <button type="button" class="btn sm" data-act="selall" style="margin-left:8px">모두 선택</button><button type="button" class="btn sm" data-act="selnone">모두 해제</button><button type="button" class="btn sm" data-act="cancelpart" style="margin-left:8px">고른 줄 빼기</button></div>
           ${parts.some((x) => x.state === '발주필요') ? `<div class="rbatch">
             <strong class="rbatch-label">발주</strong>
             <label class="field"><span>발주일</span><input class="input" type="date" data-f="orderDate" value="${dateString()}"></label>
@@ -94,7 +94,7 @@ function openRepair(id) {
           </div>` : ''}` : ''}
         ${open ? `<div class="radd">
             <label class="field" style="flex:2;min-width:180px"><span>부품 이름</span><input class="input" data-f="pname" maxlength="100" placeholder="예: 스위치 ASSY"></label>
-            <label class="field" style="flex:1;min-width:140px"><span>모델코드 (재고 부품이면)</span><input class="input" data-f="pcode" list="repair-products" placeholder="선택"></label>
+            <label class="field" style="flex:1;min-width:140px"><span>모델코드 (재고 부품이면)</span><input class="input" data-f="pcode" list="repair-products" placeholder="선택"><button type="button" class="link-btn newprod-link" data-act="newpart">목록에 없으면 ＋ 새 부품 등록</button></label>
             <label class="field" style="width:80px"><span>수량</span><input class="input" type="number" min="1" data-f="pqty" value="1"></label>
             <label class="field" style="width:140px"><span>조달</span><select class="input" data-f="procure"><option value="발주">새로 발주</option><option value="재고">재고에서 사용</option></select></label>
             <label class="field" style="width:110px"><span>단가 (원)</span><input class="input" data-f="pcost" inputmode="numeric" placeholder="선택"></label>
@@ -153,6 +153,19 @@ function openRepair(id) {
   body.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-act]'); if (!btn) return;
     const act = btn.dataset.act; const r = cur();
+    if (act === 'selall' || act === 'selnone') {
+      body.querySelectorAll('[data-sel]').forEach((c) => { c.checked = act === 'selall'; if (c.checked) sel.add(c.dataset.sel); else sel.delete(c.dataset.sel); });
+      const n = body.querySelector('[data-selcount]'); if (n) n.textContent = sel.size;
+      return;
+    }
+    if (act === 'newpart') {
+      const { openNewProductDialog } = await import('../components/newProduct.js');
+      openNewProductDialog(f('pcode').trim() || f('pname').trim(), (p) => {
+        const c = body.querySelector('[data-f=pcode]'); if (c) c.value = p.groupId;
+        const n = body.querySelector('[data-f=pname]'); if (n && !n.value.trim()) n.value = p.name;
+      }, { note: '수리 부품에서 등록' });
+      return;
+    }
     const picked = () => partsOf(r.id).filter((x) => sel.has(x.id));
     m.setError(''); btn.disabled = true;
     try {

@@ -5,16 +5,18 @@ import { lowStockProducts, warehouseTotals, totalStock, negativeStock } from '..
 import { ledgerSummary, ledgerBetween, groupByTxn } from '../services/transactionService.js';
 import { openModal, toast } from '../components/modal.js';
 import { linkedFile, openDriveBook, readAllSchedules, newSheetNames } from '../services/unloadingService.js';
-import { repairSummary } from '../services/repairService.js';
 import { loadFreight, freightSummary, isClaimTarget, claimStatus } from '../services/freightService.js';
 import { loadRma } from '../services/rmaService.js';
 import { navigate } from '../core/router.js';
 import { dateString } from '../utils/formatter.js';
 import { openTxnDetail, aggregateDaily, openDayProduct } from './transactions.js';
-import { rmaCounts, loadInspections } from '../services/rmaService.js';
-import { rentalFleet } from '../services/rentalService.js';
 import { codeName, backupStatus, backupDb, BACKUP_REMIND_DAYS } from '../services/dbService.js';
 import { lineChart, barList } from '../components/chart.js';
+import { workItems, countByLevel, LEVELS } from '../services/todoService.js';
+
+let refreshTimer = null;
+let onVisible = null;
+const WORK_SHOW = 15; // 처음 보여 줄 건수 (나머지는 "더 보기")
 
 function openLowPopup() {
   const low = lowStockProducts();
@@ -73,7 +75,10 @@ export default {
         <a class="qa" href="#/inventory"><strong>재고 현황</strong><span>창고별 수량</span></a>
       </div>
       <div data-unload></div>
-      <div class="card todo-card"><div class="card-head"><h3>처리할 일</h3><span class="td-sub" data-todo-sum></span></div><div data-todo><div class="loading"><div class="spinner"></div>확인하는 중</div></div></div>
+      <div class="card todo-card"><div class="card-head"><h3>처리할 일</h3><span class="td-sub" data-work-sum></span><span class="spacer"></span><span class="td-sub" data-work-at></span><a class="btn sm" href="#/units">물건 추적 보드</a></div>
+        <div data-work><div class="loading"><div class="spinner"></div>확인하는 중</div></div>
+        <div class="todo-sub-head"><h4>재고 · 사무</h4><span class="td-sub" data-todo-sum></span></div>
+        <div data-todo><div class="loading"><div class="spinner"></div>확인하는 중</div></div></div>
       <h3 class="section-title">현황</h3>
       <div class="kpis">
         <div class="card kpi click" data-go="#/inventory" title="재고관리로 이동"><div class="label">총 재고 수량</div><div class="value num">${fmtNumber(totalStock())}</div><div class="sub">일반재고, 전체 창고 합계</div></div>
@@ -129,26 +134,49 @@ export default {
           <div class="grow"><div class="td-main">${escapeHtml(t.label)}</div><div class="td-sub">${t.detail}</div></div>
           ${t.count ? `<span class="todo-count num">${fmtNumber(t.count)}<small>${t.unit ?? '건'}</small></span>` : ''}
           ${t.extra || ''}${t.href ? `<a class="btn sm" href="${t.href}">처리하기</a>` : ''}</div>`).join('')
-        : '<div class="empty"><strong>밀린 일이 없습니다</strong>반품·검수·대여·재고 부족 모두 깨끗합니다.</div>';
+        : '<div class="todo-empty td-sub">재고 부족·배송비·백업 모두 깨끗합니다.</div>';
     };
     drawTodo();
+    // ---------- 손댈 물건: 한 건씩, 누르면 물건 카드에서 바로 처리 (1분마다 새로 읽음) ----------
+    let showAll = false;
+    const drawWork = async (force = false) => {
+      const box = el.querySelector('[data-work]'); if (!box) return;
+      let items;
+      try { items = await workItems({ force }); } catch (err) { box.innerHTML = `<div class="notice error">물건 목록을 읽지 못했습니다: ${escapeHtml(err.message)}</div>`; return; }
+      if (!el.isConnected) return;
+      const c = countByLevel(items);
+      el.querySelector('[data-work-sum]').innerHTML = items.length ? LEVELS.filter(([k]) => c[k]).map(([k, l]) => `<span class="lv-txt lv-${k}">${l} ${fmtNumber(c[k])}</span>`).join(' · ') : '';
+      el.querySelector('[data-work-at]').textContent = `${new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} 기준 · 1분마다 갱신`;
+      const shown = showAll ? items : items.slice(0, WORK_SHOW);
+      let lastLevel = '';
+      box.innerHTML = items.length ? `<div class="work-list">${shown.map((t) => {
+        const head = t.level !== lastLevel ? `<div class="work-head lv-${t.level}">${LEVELS.find(([k]) => k === t.level)[1]} ${fmtNumber(c[t.level])}</div>` : '';
+        lastLevel = t.level;
+        return `${head}<button type="button" class="work-row lv-${t.level}" data-unit="${escapeHtml(t.id)}">
+          <span class="todo-dot"></span><span class="wr-label">${escapeHtml(t.label)}</span>
+          <span class="wr-main"><strong>${escapeHtml(t.id)}</strong> ${escapeHtml(t.model)}${t.who ? ` <span class="td-sub">· ${escapeHtml(t.who)}</span>` : ''}</span>
+          <span class="wr-sub td-sub">${escapeHtml(t.sub)}</span><span class="wr-go">열기 ›</span></button>`;
+      }).join('')}</div>${items.length > shown.length ? `<button type="button" class="btn sm work-more" data-work-more>${fmtNumber(items.length - shown.length)}건 더 보기</button>` : ''}`
+        : '<div class="empty"><strong>손댈 물건이 없습니다</strong>회수·검수·수리·반납 모두 깨끗합니다.</div>';
+    };
+    drawWork();
+    el.querySelector('[data-work]').addEventListener('click', async (e) => {
+      if (e.target.closest('[data-work-more]')) { showAll = true; drawWork(); return; }
+      const row = e.target.closest('[data-unit]'); if (!row) return;
+      const { openUnit } = await import('../components/unitView.js');
+      openUnit(row.dataset.unit, { onChanged: () => drawWork() });
+    });
+    clearInterval(refreshTimer);
+    refreshTimer = setInterval(() => { if (document.visibilityState === 'visible' && !document.querySelector('dialog[open]')) drawWork(true); }, 60000);
+    onVisible = () => { if (document.visibilityState === 'visible') drawWork(true); };
+    document.addEventListener('visibilitychange', onVisible);
     const later = [
-      repairSummary().then((x) => {
-        add('danger', '수리 부품 발주 필요', x.needOrder, '진단이 끝났는데 부품을 아직 주문하지 않은 수리', '#/repairs');
-        add('danger', '수리 부품 지연', x.late, '도착 예정일이 지난 부품', '#/repairs');
-        add('info', '수리 완료 · 판매 등록 대기', x.sale, '고친 제품을 재고(또는 자산)로 올리세요', '#/repairs');
-      }),
       Promise.all([loadRma(), loadFreight()]).then(() => {
         const unclaimed = (state.rma || []).filter((r) => isClaimTarget(r) && claimStatus(r) === '미청구' && freightSummary(r).total > 0);
         const wait = (state.rma || []).filter((r) => claimStatus(r) === '청구함');
         const amt = (list) => list.reduce((a, r) => a + (r.claimAmount || freightSummary(r).total), 0);
         add('warn', '배송비 미청구', unclaimed.length, `${fmtNumber(amt(unclaimed))}원 · 마켓에 청구하지 않은 반품 운임`, '#/returns?tab=freight');
         add('info', '배송비 입금 대기', wait.length, `${fmtNumber(amt(wait))}원`, '#/returns?tab=freight');
-      }),
-      Promise.all([rmaCounts(), loadInspections(), rentalFleet()]).then(([rc, insp, fleet]) => {
-        add(rc.pre ? 'danger' : 'warn', '반품·교환 입고 대기', rc.waiting, `회수 중인 물건 · 선발송 ${fmtNumber(rc.pre)}건 포함 진행 중 ${fmtNumber(rc.open)}건`, '#/returns?tab=입고대기');
-        add('warn', '검수 대기', insp.filter((q) => q.status === '대기').length, '불량 반품·대여 반납 이상 장비 판정 (재고 복귀/수리/폐기)', '#/inspections');
-        add('danger', '대여 반납 지연', fleet.filter((x) => x.overdue).length, `반납 예정일이 지난 장비 · 대여 중 ${fmtNumber(fleet.filter((x) => x.active).length)}대`, '#/rentals');
       }),
     ];
     later.forEach((pr) => pr.then(drawTodo).catch((e) => console.warn('처리할 일 일부를 불러오지 못했습니다', e)));
@@ -184,5 +212,10 @@ export default {
       el.querySelector('[data-trend]').innerHTML = msg;
       el.querySelector('[data-recent]').innerHTML = `<div class="card-body">${msg}</div>`;
     }
+  },
+  destroy() {
+    clearInterval(refreshTimer); refreshTimer = null;
+    if (onVisible) document.removeEventListener('visibilitychange', onVisible);
+    onVisible = null;
   },
 };

@@ -25,10 +25,12 @@ function buildIndex() {
   const list = [...codes].map((code) => ({ code, compact: compactCode(code.replace(/\(.*\)$/, '')), full: compactCode(code) }))
     .filter((c) => c.compact.length >= 4)
     .sort((a, b) => b.full.length - a.full.length);
-  index = { byName, codes: list, key: `${state.dictionary.length}:${state.products.length}` };
+  index = { byName, codes: list, dict: state.dictionary, products: state.products };
   return index;
 }
-const getIndex = () => (index && index.key === `${state.dictionary.length}:${state.products.length}` ? index : buildIndex());
+// 사전·제품 목록이 통째로 바뀌면(다른 사람 변경을 다시 읽음 등) 새로 만듦. 개수만 보면 "해제 후 다른 모델로 연결"처럼
+// 개수가 같은 변경을 놓쳐 옛 연결로 찾는 문제가 있었음
+const getIndex = () => (index && index.dict === state.dictionary && index.products === state.products ? index : buildIndex());
 export const invalidateIndex = () => { index = null; };
 
 function findCodeIn(text) {
@@ -65,11 +67,13 @@ export function productByModel(modelCode) {
 export function resolve(text) {
   const raw = String(text ?? '').trim();
   if (!raw) return { product: null, modelCode: '', method: '미매칭' };
-  const direct = state.products.find((p) => p.barcode && p.barcode === raw);
+  // 사용 중지한 옛 제품과 같은 바코드·모델코드를 새 제품이 쓰는 경우 → 사용 중인 제품을 먼저
+  const live = (fn) => state.products.find((p) => p.active !== 'N' && fn(p)) || state.products.find(fn);
+  const direct = live((p) => p.barcode && p.barcode === raw);
   if (direct) return { product: direct, modelCode: direct.groupId, method: '바코드' };
   const byId = state.products.find((p) => p.id === raw.toUpperCase());
   if (byId) return { product: byId, modelCode: byId.groupId, method: '제품ID' };
-  const byModel = state.products.find((p) => p.groupId && compactCode(p.groupId) === compactCode(raw));
+  const byModel = live((p) => p.groupId && compactCode(p.groupId) === compactCode(raw));
   if (byModel) return { product: byModel, modelCode: byModel.groupId, method: '모델코드' };
 
   const exact = getIndex().byName.get(normalizeName(raw));
@@ -136,8 +140,33 @@ export function isAddonItem(name) {
   return !!base && base === value;
 }
 
+let catalogAt = 0;
+/**
+ * 제품·제품사전을 시트에서 다시 읽음 (다른 사람이 그사이 추가·수정한 연결을 반영).
+ * 주문 파일·입고 파일·이동 일괄 등록처럼 많은 줄을 한 번에 찾기 직전에 부름. maxAgeMs 안에 읽었으면 건너뜀
+ */
+export async function refreshCatalog({ maxAgeMs = 60000, force = false } = {}) {
+  if (!force && Date.now() - catalogAt < maxAgeMs) return false;
+  const [products, dictionary] = await table.readMany([SHEET.PRODUCTS, SHEET.DICTIONARY]);
+  state.products = products;
+  state.dictionary = dictionary;
+  catalogAt = Date.now();
+  invalidateIndex();
+  notifyStateChange();
+  return true;
+}
+
+/** 사전만 시트에서 새로 읽음 (저장 직전 확인용) */
+async function freshDictionary() {
+  state.dictionary = await table.read(SHEET.DICTIONARY);
+  invalidateIndex();
+  return state.dictionary;
+}
+
 /** 상품명 → 모델코드 연결을 사전에 추가 (이미 있으면 건너뜀) */
 export async function addMappings(pairs, source = '직접등록') {
+  // 저장 직전에 시트를 다시 읽어, 다른 사람이 그사이 같은 이름을 넣었으면 겹쳐 만들지 않음
+  await freshDictionary();
   // 연결된 이름은 건너뛰고, 예전에 해제해 모델코드가 빈 줄이 있으면 새 줄을 만들지 않고 그 줄을 다시 채움
   const have = new Set(state.dictionary.filter((d) => d.modelCode).map((d) => normalizeName(d.rawName)));
   const unlinked = new Map(state.dictionary.filter((d) => !d.modelCode).map((d) => [normalizeName(d.rawName), d]));
@@ -200,11 +229,74 @@ export function bulkMappingPreview(rows) {
   return out;
 }
 
+/**
+ * 사전에 있는 상품명들을 다른 모델로 다시 연결 (newCode 가 비면 연결 해제).
+ * 띄어쓰기·대소문자·전각 문자가 달라도 같은 이름으로 봄 (찾을 때와 같은 기준) — 글자가 조금 다른 사전 줄을
+ * 못 고쳐 다음에도 옛 모델로 찾던 문제를 막음. 반환: 고친 줄 수
+ */
+export async function relinkNames(raws, newCode, source = '연결 수정') {
+  const keys = new Set(raws.map(normalizeName).filter(Boolean));
+  if (!keys.size) return 0;
+  await freshDictionary();
+  const olds = state.dictionary.filter((d) => d.modelCode && keys.has(normalizeName(d.rawName)) && d.modelCode !== newCode);
+  if (!olds.length) return 0;
+  const now = nowString();
+  const rows = olds.map((d) => ({ ...d, modelCode: newCode || '', source: newCode ? `${source} (이전 ${d.modelCode} · ${now})` : `${d.source} (해제 ${now})` }));
+  await table.writeRows(SHEET.DICTIONARY, rows);
+  const byRow = new Map(rows.map((r) => [r._row, r]));
+  state.dictionary = state.dictionary.map((d) => byRow.get(d._row) || d);
+  invalidateIndex();
+  notifyStateChange();
+  await writeLog('제품사전', '제품사전', '', `${olds.length}건 ${newCode ? `${newCode}(으)로 다시 연결` : '연결 해제'} (${source}): ${olds.map((d) => `${d.rawName.slice(0, 30)} ${d.modelCode}`).join(', ').slice(0, 300)}`);
+  return olds.length;
+}
+
+/**
+ * 사람이 화면에서 고른 연결을 기억 (주문 파일·입고 파일·이동·새 제품 등록·하역일정):
+ * 사전에 없는 이름은 추가하고, 다른 모델로 연결돼 있던 이름은 고른 모델로 바꿈
+ * (예전에는 이미 있는 이름은 건너뛰어, 잘못 연결된 이름을 화면에서 고쳐도 다음에 또 옛 모델로 찾았음)
+ * 반환: 추가 + 바꾼 줄 수
+ */
+export async function rememberChoices(pairs, source = '화면에서 선택') {
+  const list = pairs.filter((x) => normalizeName(x.rawName) && x.modelCode);
+  if (!list.length) return 0;
+  await freshDictionary();
+  const linked = new Map(state.dictionary.filter((d) => d.modelCode).map((d) => [normalizeName(d.rawName), d.modelCode]));
+  const change = new Map(); // 새 모델 → 이름들
+  list.forEach((x) => {
+    const cur = linked.get(normalizeName(x.rawName));
+    if (cur && cur !== x.modelCode) (change.get(x.modelCode) || change.set(x.modelCode, []).get(x.modelCode)).push(x.rawName);
+  });
+  let changed = 0;
+  for (const [code, raws] of change) changed += await relinkNames(raws, code, source);
+  const added = await addMappings(list.filter((x) => !linked.has(normalizeName(x.rawName))), source);
+  return added + changed;
+}
+
+/**
+ * 붙여 넣은 글 → [상품명, 모델코드] 줄들. 줄마다 따로 봄:
+ * 탭이 있으면 탭으로 칸을 나누고(엑셀에서 복사), 없으면 마지막 쉼표, 그것도 없으면 마지막 띄어쓰기 뒤를 모델코드로
+ * → 엑셀 줄과 손으로 쓴 "상품명, 모델코드" 줄을 섞어도 되고, 상품명 안의 쉼표도 그대로 둠
+ */
+export function parsePastedPairs(text) {
+  const unq = (v) => String(v ?? '').trim().replace(/^"(.*)"$/s, '$1').replace(/""/g, '"').trim();
+  return String(text ?? '').split(/\r?\n/).map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim()).map((l) => {
+    if (l.includes('\t')) return l.split('\t').map(unq);
+    const cut = l.includes(',') ? l.lastIndexOf(',') : l.trim().lastIndexOf(' ') + (l.length - l.trimStart().length);
+    if (cut <= 0) return [unq(l), ''];
+    const name = unq(l.slice(0, cut)); const code = unq(l.slice(cut + 1));
+    // 띄어쓰기로만 나눈 줄은 마지막 낱말이 코드처럼 생겼을 때만 모델코드로 (한글 낱말이면 모델코드 없는 줄)
+    if (!l.includes(',') && (/[가-힣]/.test(code) || !/[A-Za-z0-9]/.test(code))) return [unq(l), ''];
+    return [name, code];
+  });
+}
+
 /** 사전에서 한 모델의 상품명 목록 */
 export const namesOfModel = (modelCode) => state.dictionary.filter((d) => d.modelCode === modelCode);
 
 export async function removeMapping(entry) {
   // 사전 행은 삭제하지 않고 모델코드를 비워 무효 처리 (이력 보존)
+  if (!entry?._row) throw new ApiError('not_found', '사전 줄을 찾을 수 없습니다. 새로고침 후 다시 시도해 주세요.');
   await table.writeRow(SHEET.DICTIONARY, entry._row, { ...entry, modelCode: '', source: `${entry.source} (해제 ${nowString()})` });
   state.dictionary = state.dictionary.map((d) => (d._row === entry._row ? { ...d, modelCode: '' } : d));
   invalidateIndex();
@@ -215,18 +307,34 @@ export async function removeMapping(entry) {
 
 /** product_map.js 내용을 안전하게 해석 (코드를 실행하지 않고 JSON 부분만 읽음) */
 export function parseDictionaryFile(text) {
-  const mapMatch = text.match(/PRODUCT_NAME_MAP\s*=\s*(\{[\s\S]*?\})\s*;/);
-  if (!mapMatch) throw new ApiError('format', 'PRODUCT_NAME_MAP 을 찾을 수 없습니다. product_map.js 파일이 맞는지 확인해 주세요.');
-  let map;
-  try { map = JSON.parse(mapMatch[1]); } catch { throw new ApiError('format', 'PRODUCT_NAME_MAP 형식을 읽을 수 없습니다.'); }
-  let known = [];
-  const knownMatch = text.match(/KNOWN_MODEL_CODES\s*=\s*(\[[\s\S]*?\])\s*;/);
-  if (knownMatch) { try { known = JSON.parse(knownMatch[1]); } catch { known = []; } }
+  const map = readJsonValue(text, 'PRODUCT_NAME_MAP');
+  if (map === undefined) throw new ApiError('format', 'PRODUCT_NAME_MAP 을 찾을 수 없습니다. product_map.js 파일이 맞는지 확인해 주세요.');
+  if (map === null || typeof map !== 'object' || Array.isArray(map)) throw new ApiError('format', 'PRODUCT_NAME_MAP 형식을 읽을 수 없습니다.');
+  const known = readJsonValue(text, 'KNOWN_MODEL_CODES');
   // 모델별 브랜드·구분 (새 형식). 없으면 상품명에서 추정
-  let info = {};
-  const infoMatch = text.match(/PRODUCT_CODE_INFO\s*=\s*(\{[\s\S]*?\})\s*;/);
-  if (infoMatch) { try { info = JSON.parse(infoMatch[1]); } catch { info = {}; } }
-  return { map, known, info };
+  const info = readJsonValue(text, 'PRODUCT_CODE_INFO');
+  return { map, known: Array.isArray(known) ? known : [], info: info && typeof info === 'object' && !Array.isArray(info) ? info : {} };
+}
+
+/**
+ * "NAME = { … };" 의 값을 코드 실행 없이 JSON 으로 읽음. 문자열 안의 괄호·따옴표·"};" 를 건너뛰며 짝을 맞춤
+ * 없으면 undefined, 깨졌으면 null
+ */
+function readJsonValue(text, name) {
+  const m = new RegExp(`${name}\\s*=\\s*`).exec(text);
+  if (!m) return undefined;
+  const start = m.index + m[0].length;
+  const open = text[start];
+  if (open !== '{' && open !== '[') return null;
+  let depth = 0; let inStr = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inStr) { if (ch === '\\') i += 1; else if (ch === '"') inStr = false; continue; }
+    if (ch === '"') inStr = true;
+    else if (ch === '{' || ch === '[') depth += 1;
+    else if (ch === '}' || ch === ']') { depth -= 1; if (!depth) { try { return JSON.parse(text.slice(start, i + 1)); } catch { return null; } } }
+  }
+  return null;
 }
 
 // PRODUCT_CODE_INFO 의 구분 → 악세사리 여부 (액세서리·부품, 소모품은 분류 '악세사리')
@@ -254,13 +362,17 @@ export function previewImport({ map, known, info = {} }) {
         type: inf.type || '', fromInfo: !!info[code],
       };
     });
-  const have = new Set(state.dictionary.map((d) => normalizeName(d.rawName)));
-  const newEntries = Object.entries(map).filter(([raw, code]) => code && !have.has(normalizeName(raw)));
-  return { models: byModel.size, newProducts, newBrands: [...newBrands], newEntries: newEntries.length, existingEntries: Object.keys(map).length - newEntries.length, map };
+  // 사전에 이미 있는 이름: 같은 모델이면 "이미 있음", 다른 모델이면 "바뀐 연결" (편집기에서 고친 것일 수도, 옛 파일일 수도)
+  const linked = new Map(state.dictionary.filter((d) => d.modelCode).map((d) => [normalizeName(d.rawName), d.modelCode]));
+  const entries = Object.entries(map).filter(([raw, code]) => code && normalizeName(raw));
+  const newEntries = entries.filter(([raw]) => !linked.has(normalizeName(raw)));
+  const changed = entries.filter(([raw, code]) => linked.has(normalizeName(raw)) && linked.get(normalizeName(raw)) !== code)
+    .map(([rawName, to]) => ({ rawName, from: linked.get(normalizeName(rawName)), to }));
+  return { models: byModel.size, newProducts, newBrands: [...newBrands], newEntries: newEntries.length, existingEntries: entries.length - newEntries.length - changed.length, changed, map };
 }
 
-/** 미리보기 결과대로 제품과 사전을 등록 */
-export async function applyImport(preview) {
+/** 미리보기 결과대로 제품과 사전을 등록. overwrite = 바뀐 연결도 파일대로 바꿈 */
+export async function applyImport(preview, { overwrite = false } = {}) {
   let created = [];
   // 코드표에 없는 브랜드는 먼저 추가 (BR07, BR08 …)
   if (preview.newBrands?.length) {
@@ -299,9 +411,10 @@ export async function applyImport(preview) {
     await writeLog('제품', '제품마스터', '', `제품사전에서 제품 ${created.length}개 생성`);
   }
   const added = await addMappings(Object.entries(preview.map).map(([rawName, modelCode]) => ({ rawName, modelCode })), '사전 가져오기');
+  const changed = overwrite && preview.changed?.length ? await rememberChoices(preview.changed.map((x) => ({ rawName: x.rawName, modelCode: x.to })), '사전 가져오기 (파일대로 변경)') : 0;
   invalidateIndex();
   notifyStateChange();
-  return { createdProducts: created.length, addedEntries: added };
+  return { createdProducts: created.length, addedEntries: added, changedEntries: changed };
 }
 
 /**

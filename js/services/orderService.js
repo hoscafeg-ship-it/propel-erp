@@ -151,6 +151,22 @@ export async function searchOrders({ from, to = dateString(), q = '', company = 
   }).reverse();
 }
 
+/**
+ * 주문번호로 출고 기록(주문 상세) 찾기: 직접 접수하려는 반품이 사실 시스템에서 출고한 주문인지 확인용
+ * 같은 상호(또는 상호가 비어 있는 기록), 최근 400일, 주문취소·출고 취소된 줄은 뺌
+ */
+export async function findShippedOrdersByNo(orderNo, companyCode = '') {
+  const no = String(orderNo || '').trim();
+  if (no.length < 4) return [];
+  const from = dateString(new Date(Date.now() - 400 * 864e5));
+  const rows = (await searchOrders({ from, q: no })).filter((o) => String(o.orderNo || '').trim() === no
+    && (!companyCode || !o.companyCode || o.companyCode === companyCode) && o.status !== '주문취소' && !o._archived);
+  const { isLineCancelled } = await import('./transactionService.js');
+  const out = [];
+  for (const o of rows) { if (!o.txnId || !(await isLineCancelled(o.txnId, o.line))) out.push(o); }
+  return out;
+}
+
 export function orderChannels() {
   return [...new Set((state.orderCache?.rows || []).map((o) => o.channel).filter(Boolean))].sort();
 }

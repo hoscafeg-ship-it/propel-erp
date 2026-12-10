@@ -190,7 +190,7 @@ export default {
         <span class="spacer"></span><button class="btn primary" data-new>＋ 발주 등록</button><button class="btn" data-xls>엑셀</button><button class="btn" data-pdf title="인쇄 창에서 'PDF로 저장'을 고르세요">현황표 PDF</button></div>
       <div class="kpis" data-kpis></div>
       <div class="card">
-        <div class="tabs"><button data-tab="진행">진행 중</button><button data-tab="끝남">끝난 건</button><button data-tab="전체">전체</button>
+        <div class="tabs"><button data-tab="진행">진행 중</button><button data-tab="끝남">끝난 건</button><button data-tab="전체">전체</button><span class="spacer"></span><button class="btn sm" type="button" data-pickall title="지금 목록(탭·검색 조건)에서 고를 수 있는 줄 모두">모두 선택</button><button class="btn sm" type="button" data-picknone>모두 해제</button>
           <span class="spacer"></span>
           <select class="input" data-kind style="max-width:120px;margin:6px 4px"><option value="">모든 사유</option>${REASONS.map((k) => `<option>${k}</option>`).join('')}${DEFECT_KINDS.map((k) => `<option value="${k}">불량 · ${k}</option>`).join('')}</select>
           <select class="input" data-sup style="max-width:150px;margin:6px 4px"></select>
@@ -223,7 +223,7 @@ export default {
       bulk.hidden = !picked.size;
       bulk.innerHTML = `<strong>${picked.size}줄 선택</strong>
         <button class="btn sm" data-act="order">발주함</button><button class="btn sm" data-act="ship">선적</button><button class="btn sm" data-act="arrive">도착</button>
-        <button class="btn sm" data-act="done">종결</button><button class="btn sm" data-act="cancel">취소</button><button class="btn sm" data-act="clear">선택 해제</button>`;
+        <button class="btn sm" data-act="done">종결</button><button class="btn sm" data-act="cancel">취소</button><button class="btn sm" data-act="clear">모두 해제</button>`;
       renderTable(el.querySelector('[data-table]'), {
         rows, page, pageSize: 50, onPage: (n) => { page = n; draw(); }, rowClass: () => 'clickable',
         empty: tab === '진행' ? '<strong>진행 중인 발주가 없습니다</strong>"＋ 발주 등록"으로 추가하세요.' : '<strong>해당하는 줄이 없습니다</strong>',
@@ -277,6 +277,8 @@ export default {
       const tb = t.closest('.tabs [data-tab]'); if (tb) { tab = tb.dataset.tab; st = ''; page = 1; draw(); return; }
       const k = t.closest('[data-st]'); if (k) { st = st === k.dataset.st ? '' : k.dataset.st; tab = '진행'; page = 1; draw(); return; }
       const a = t.closest('[data-bulk] [data-act]'); if (a) { bulkAct(a.dataset.act); return; }
+      if (t.closest('[data-pickall]')) { filtered().filter((d) => d.from === 'own').forEach((d) => picked.add(d.id)); draw(); return; }
+      if (t.closest('[data-picknone]')) { picked.clear(); draw(); return; }
       if (t.matches('[data-pick]')) { if (t.checked) picked.add(t.dataset.pick); else picked.delete(t.dataset.pick); draw(); return; }
       const tr = t.closest('tr.clickable');
       if (tr && !t.closest('input,button,a')) {

@@ -7,6 +7,9 @@ import { formatSeqId } from '../utils/idGenerator.js';
 import { nowString } from '../utils/formatter.js';
 import { required, maxLength, nonNegativeInt, oneOf, collectErrors, clean } from '../utils/validator.js';
 
+/** 모델코드 비교 기준: 대소문자·하이픈·밑줄·띄어쓰기 무시 (제품 찾기와 같은 기준이어야 중복이 안 생김) */
+export const modelKey = (s) => String(s ?? '').normalize('NFKC').toUpperCase().replace(/[\s_\-]/g, '');
+
 const EDITABLE = ['groupId', 'barcode', 'name', 'brandCode', 'categoryCode', 'kind', 'parentModel', 'safetyStock', 'baseSafetyStock', 'active', 'note'];
 const LABEL = {
   groupId: '모델코드', barcode: '바코드', name: '제품명', brandCode: '브랜드', categoryCode: '분류',
@@ -64,9 +67,12 @@ export function validateProduct(raw, { products = state.products, selfId = null 
     else if (kindOf(parentProduct) === '악세사리') errors.parentModel = `${parent}은(는) 악세사리라서 본제품으로 고를 수 없습니다.`;
   }
   const model = clean(raw.groupId);
-  if (!errors.groupId && model && raw.active !== 'N') {
-    const dup = products.find((p) => p.id !== selfId && p.active !== 'N' && p.groupId === model);
-    if (dup) errors.groupId = `이미 ${dup.id} (${dup.name})의 모델코드입니다.`;
+  // 이미 쓰던 모델코드를 그대로 두고 다른 칸만 고칠 때는 검사하지 않음 (예전부터 있던 비슷한 코드 때문에 수정이 막히지 않게)
+  const before = selfId ? state.products.find((p) => p.id === selfId) : null;
+  const unchanged = before && before.active !== 'N' && before.groupId === model;
+  if (!errors.groupId && model && raw.active !== 'N' && !unchanged) {
+    const dup = products.find((p) => p.id !== selfId && p.active !== 'N' && modelKey(p.groupId) === modelKey(model));
+    if (dup) errors.groupId = dup.groupId === model ? `이미 ${dup.id} (${dup.name})의 모델코드입니다.` : `${dup.groupId} (${dup.id} ${dup.name})와 사실상 같은 모델코드입니다 (대소문자·하이픈만 다름).`;
   }
   return errors;
 }
@@ -118,12 +124,35 @@ export async function updateProduct(original, raw) {
     const next = { ...original, ...normalize(raw), updatedAt: nowString(), updatedBy: state.user?.email || '' };
     const changes = describeChanges(original, next);
     if (!changes.length) return original;
+    if (original.active !== 'N' && next.active === 'N') await assertNoStock(original);
     const saved = await table.updateChecked(SHEET.PRODUCTS, original, next);
+    const moved = original.groupId && next.groupId !== original.groupId ? await moveDictionary(original.groupId, next.groupId) : 0;
+    if (moved) changes.push(`제품사전 ${moved}건도 새 모델코드로`);
     state.products = fresh.map((p) => (p.id === saved.id ? saved : p));
     notifyStateChange();
     await writeLog('제품', '제품마스터', saved.id, `수정: ${changes.join(' / ')}`);
     return saved;
   });
+}
+
+/** 재고가 남은(또는 마이너스인) 제품은 사용 중지하면 재고가 안 보이게 사라지므로 막음 */
+async function assertNoStock(product) {
+  const left = (await table.read(SHEET.STOCK)).filter((s) => s.productId === product.id && Number(s.qty) !== 0);
+  if (!left.length) return;
+  const where = left.map((s) => `${state.warehouses.find((w) => w.id === s.warehouseId)?.name || s.warehouseId} ${s.qty}개`).join(', ');
+  throw new ApiError('validation', `재고가 남아 있어 사용 중지할 수 없습니다 (${where}). 출고·창고 이동·재고 실사로 0을 맞춘 뒤 사용 중지하세요.`);
+}
+
+/** 모델코드를 바꾸면 그 코드로 연결된 제품사전(마켓 상품명) 줄도 새 코드로 (잠금 안에서 호출) */
+async function moveDictionary(from, to) {
+  const rows = (await table.read(SHEET.DICTIONARY)).filter((d) => d.modelCode === from);
+  if (!rows.length) return 0;
+  await table.writeRows(SHEET.DICTIONARY, rows.map((d) => ({ ...d, modelCode: to })));
+  const byRow = new Map(rows.map((d) => [d._row, { ...d, modelCode: to }]));
+  if (state.dictionary) state.dictionary = state.dictionary.map((d) => byRow.get(d._row) || d);
+  const { invalidateIndex } = await import('./dictionaryService.js');
+  invalidateIndex();
+  return rows.length;
 }
 
 export function setProductActive(product, active) {
@@ -217,6 +246,9 @@ export function bulkPreview(rows) {
     if (Object.keys(errs).length) { errors.push({ rowNo: x.rowNo, id: x.id, msg: Object.values(errs).join(' ') }); return; }
     const next = normalize(x.raw);
     if (!x.base) { creates.push({ rowNo: x.rowNo, next }); return; }
+    if (x.base.active !== 'N' && next.active === 'N' && (state.stock || []).some((s) => s.productId === x.base.id && Number(s.qty) !== 0)) {
+      errors.push({ rowNo: x.rowNo, id: x.id, msg: '재고가 남아 있어 사용 중지할 수 없습니다. 재고를 0으로 맞춘 뒤 사용 중지하세요.' }); return;
+    }
     const baseView = { ...x.base, kind: kindOf(x.base) };
     const diffs = EDITABLE.filter((k) => String(baseView[k] ?? '') !== String(next[k] ?? '')).map((k) => ({
       key: k, label: LABEL[k],

@@ -4,7 +4,9 @@ import { escapeHtml, fmtNumber, dateString } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
 import { openModal, toast } from '../components/modal.js';
 import { codeOptions, qtyHtml, warehouseLabel, productLabel } from '../components/formParts.js';
-import { stockByProduct, safetyStatus, baseWarehouse } from '../services/inventoryService.js';
+import { stockByProduct, safetyStatus, baseWarehouse, holdingsByProduct, holdingTotal } from '../services/inventoryService.js';
+import { loadAssets } from '../services/assetService.js';
+import { loadRentalItems, loadRentals } from '../services/rentalService.js';
 import { ledgerBetween, recalcPreview, recalcApply } from '../services/transactionService.js';
 import { buildForecast, daysLeftLabel } from '../services/forecastService.js';
 import { getSetting, setSetting } from '../services/dbService.js';
@@ -19,22 +21,36 @@ let view = 'product'; // product(제품별) | wh(창고별)
 let selWh = '';
 let unsubscribe = null;
 let forecast = null; // 소진 예상 계산 결과 (화면을 열 때마다 새로 계산)
+let holdReady = false; // 자산·대여 장비를 불러왔는지 (불러오기 전에는 "…")
+let hold = null; // 제품ID → 자산·대여 장비 수 (새상품 재고와 따로)
+
+const holdOf = (pid) => hold?.get(pid) || null;
+const hasOther = (h) => !!h && (h.assets > 0 || h.rental > 0);
+const ASSET_ORDER = ['REFURB', 'USED', 'DISPLAY', 'SAMPLE', 'NEW', 'MISSING_PART', 'ETC'];
+const statusEntries = (byStatus) => Object.entries(byStatus || {})
+  .sort((a, b) => ((ASSET_ORDER.indexOf(a[0]) + 1) || 99) - ((ASSET_ORDER.indexOf(b[0]) + 1) || 99));
+/** 자산·대여 장비 칸: 상태별 숫자 (누르면 그 제품 자산 목록으로) */
+function otherChips(p, h) {
+  if (!holdReady) return '<span class="td-sub">…</span>';
+  if (!hasOther(h)) return '<span class="td-sub">–</span>';
+  return `<div class="hold-chips">${statusEntries(h.byStatus).map(([st, n]) => `<a class="chip info" href="#/assets?pid=${encodeURIComponent(p.id)}&status=${encodeURIComponent(st)}" title="이 제품 ${escapeHtml(codeName('ASSET_STATUS', st))} 자산 보기">${escapeHtml(codeName('ASSET_STATUS', st))} ${fmtNumber(n)}</a>`).join('')}${h.rental ? `<a class="chip mute" href="#/rentals" title="새상품 재고에서 빠진 대여용 장비">대여 장비 ${fmtNumber(h.rental)}${h.rentalOut ? ` <small>(대여 중 ${fmtNumber(h.rentalOut)})</small>` : ''}</a>` : ''}</div>`;
+}
+const assetText = (h) => statusEntries(h?.byStatus).map(([st, n]) => `${codeName('ASSET_STATUS', st)} ${n}`).join(', ');
 
 function rows() {
-  const map = stockByProduct();
   const q = f.q.trim().toLowerCase();
-  return state.products.filter((p) => p.active !== 'N' || (map.get(p.id)?.total || 0) !== 0)
-    .map((p) => ({ p, s: safetyStatus(p, map), by: map.get(p.id)?.byWarehouse || {} }))
-    .filter(({ p, s, by }) => (!f.brand || p.brandCode === f.brand) && (!f.category || p.categoryCode === f.category)
-      && (f.show === 'all' || (f.show === 'stocked' && s.total !== 0) || (f.show === 'low' && (s.totalLow || s.baseLow)) || (f.show === 'zero' && s.total === 0) || (f.show === 'neg' && (s.total < 0 || Object.values(by).some((q) => q < 0))))
+  return rows.all()
+    .filter(({ p, s, by, h }) => (!f.brand || p.brandCode === f.brand) && (!f.category || p.categoryCode === f.category)
+      && (f.show === 'all' || (f.show === 'stocked' && (s.total !== 0 || hasOther(h))) || (f.show === 'asset' && hasOther(h)) || (f.show === 'low' && (s.totalLow || s.baseLow)) || (f.show === 'zero' && s.total === 0) || (f.show === 'neg' && (s.total < 0 || Object.values(by).some((q) => q < 0))))
       && (!q || [p.id, p.name, p.groupId, p.barcode].some((v) => String(v).toLowerCase().includes(q))))
     .sort((a, b) => (a.p.groupId || a.p.id).localeCompare(b.p.groupId || b.p.id));
 }
-/** 거르지 않은 전체 (창고별 보기에서 창고 기준으로 다시 거름) */
+/** 거르지 않은 전체 (창고별 보기에서 창고 기준으로 다시 거름). h = 자산·대여 장비, all = 총 보유 (새상품 + 자산 + 대여 장비) */
 rows.all = () => {
   const map = stockByProduct();
-  return state.products.filter((p) => p.active !== 'N' || (map.get(p.id)?.total || 0) !== 0)
-    .map((p) => ({ p, s: safetyStatus(p, map), by: map.get(p.id)?.byWarehouse || {} }));
+  hold = holdReady ? holdingsByProduct() : null;
+  return state.products.filter((p) => p.active !== 'N' || (map.get(p.id)?.total || 0) !== 0 || hasOther(holdOf(p.id)))
+    .map((p) => { const s = safetyStatus(p, map); const h = holdOf(p.id); return { p, s, by: map.get(p.id)?.byWarehouse || {}, h, all: holdingTotal(s.total, h) }; });
 };
 
 async function openHistory(p) {
@@ -135,18 +151,20 @@ export default {
     if (params?.get('show')) f.show = params.get('show');
     const whs = () => state.warehouses.filter((w) => w.active !== 'N');
     forecast = null;
+    holdReady = false;
     const base = baseWarehouse();
     el.innerHTML = `
-      <div class="page-head"><div><h2>재고 현황</h2><p>제품별·창고별 현재고와 안전재고를 비교합니다. 재고 수량은 거래로만 바뀝니다.</p></div><span class="spacer"></span>
+      <div class="page-head"><div><h2>재고 현황</h2><p>제품별·창고별 현재고와 안전재고를 비교합니다. 새상품 재고는 거래로만 바뀌고, 자산(리퍼·중고·전시)과 대여 장비는 섞지 않고 옆 칸에 따로 보여 줍니다.</p></div><span class="spacer"></span>
         <button class="btn primary" data-order>발주 제안</button><button class="btn" data-recalc>재고 재계산</button><button class="btn" data-csv>엑셀 다운로드</button><button class="btn" data-print>인쇄</button></div>
       <div class="card">
         <div class="tabs"><button data-view="product">제품별 보기</button><button data-view="wh">창고별 보기</button></div>
         <div data-whcards></div>
+        <div data-holdsum></div>
         <div class="toolbar">
           <input class="input grow" type="search" name="q" placeholder="제품명, 모델코드, 바코드" value="${escapeHtml(f.q)}">
           <select class="input" name="brand">${codeOptions('BRAND', f.brand, { allLabel: '전체 브랜드' })}</select>
           <select class="input" name="category">${codeOptions('CATEGORY', f.category, { allLabel: '전체 분류' })}</select>
-          <select class="input" name="show"><option value="stocked">재고 있는 제품</option><option value="all">전체 제품</option><option value="low">안전재고 미달</option><option value="zero">재고 0</option><option value="neg">마이너스 재고</option></select>
+          <select class="input" name="show"><option value="stocked">재고 있는 제품 (자산 포함)</option><option value="asset">자산·대여 장비 있는 제품</option><option value="all">전체 제품</option><option value="low">안전재고 미달</option><option value="zero">새상품 0</option><option value="neg">마이너스 재고</option></select>
         </div>
         <div data-table></div>
       </div>`;
@@ -156,7 +174,9 @@ export default {
       const q = f.q.trim().toLowerCase();
       return rows.all().filter(({ p, by }) => {
         const qty = by[selWh] || 0;
-        if (f.show === 'stocked' && qty === 0) return false;
+        const aq = holdOf(p.id)?.assetWh?.[selWh] || 0;
+        if (f.show === 'stocked' && qty === 0 && !aq) return false;
+        if (f.show === 'asset' && !aq) return false;
         if (f.show === 'zero' && qty !== 0) return false;
         if (f.show === 'neg' && qty >= 0) return false;
         if (f.show === 'low' && !(p.safetyStock && qty < (selWh === base?.id ? (p.baseSafetyStock || p.safetyStock) : 0))) return false;
@@ -170,7 +190,8 @@ export default {
       el.querySelector('[data-whcards]').innerHTML = `<div class="kpis wh-cards">${whs().map((w) => {
         const qs = all.map((r) => r.by[w.id] || 0);
         const total = qs.reduce((a, b) => a + b, 0); const items = qs.filter((q) => q > 0).length; const neg = qs.filter((q) => q < 0).length;
-        return `<div class="card kpi click ${w.id === selWh ? 'sel' : ''}" data-wh="${escapeHtml(w.id)}"><div class="label">${escapeHtml(w.name)}${w.isBase === 'Y' ? ' <span class="chip info">기준</span>' : ''}</div><div class="value num">${fmtNumber(total)}<span style="font-size:14px;font-weight:500"> 개</span></div><div class="sub">${fmtNumber(items)}품목${neg ? ` · <span class="diff-neg">마이너스 ${fmtNumber(neg)}</span>` : ''}</div></div>`;
+        const assetsHere = all.reduce((a, r) => a + (r.h?.assetWh?.[w.id] || 0), 0);
+        return `<div class="card kpi click ${w.id === selWh ? 'sel' : ''}" data-wh="${escapeHtml(w.id)}"><div class="label">${escapeHtml(w.name)}${w.isBase === 'Y' ? ' <span class="chip info">기준</span>' : ''}</div><div class="value num">${fmtNumber(total)}<span style="font-size:14px;font-weight:500"> 개</span></div><div class="sub">새상품 ${fmtNumber(items)}품목${assetsHere ? ` · 자산 ${fmtNumber(assetsHere)}개` : ''}${neg ? ` · <span class="diff-neg">마이너스 ${fmtNumber(neg)}</span>` : ''}</div></div>`;
       }).join('')}</div>`;
       const wname = warehouseLabel(selWh);
       renderTable(el.querySelector('[data-table]'), {
@@ -179,17 +200,34 @@ export default {
         columns: [
           { label: '모델코드', html: ({ p }) => `<span class="td-main">${escapeHtml(p.groupId || p.id)}</span><div class="td-sub">${escapeHtml(codeName('BRAND', p.brandCode))} · ${escapeHtml(codeName('CATEGORY', p.categoryCode))}</div>` },
           { label: '제품명', html: ({ p }) => `<span style="white-space:normal">${escapeHtml(p.name.slice(0, 60))}</span>` },
-          { label: `${wname} 재고`, align: 'r', html: ({ by }) => `<strong class="num ${(by[selWh] || 0) < 0 ? 'diff-neg' : ''}" style="font-size:16px">${fmtNumber(by[selWh] || 0)}</strong>` },
+          { label: `${wname} 새상품`, align: 'r', html: ({ by }) => `<strong class="num ${(by[selWh] || 0) < 0 ? 'diff-neg' : ''}" style="font-size:16px">${fmtNumber(by[selWh] || 0)}</strong>` },
+          { label: `${wname} 자산`, align: 'r', html: ({ p, h }) => { if (!holdReady) return '<span class="td-sub">…</span>'; const n = h?.assetWh?.[selWh] || 0; return n ? `<a class="num" href="#/assets?pid=${encodeURIComponent(p.id)}&wh=${encodeURIComponent(selWh)}" title="이 창고의 이 제품 자산 보기">${fmtNumber(n)}</a>` : '<span class="td-sub">–</span>'; } },
           { label: '다른 창고', html: ({ by }) => whs().filter((w) => w.id !== selWh && by[w.id]).map((w) => `<span class="chip mute">${escapeHtml(w.name)} ${fmtNumber(by[w.id])}</span>`).join(' ') || '<span class="td-sub">–</span>' },
-          { label: '전체', align: 'r', html: ({ s: st }) => `<span class="num">${fmtNumber(st.total)}</span>` },
+          { label: '새상품 전체', align: 'r', html: ({ s: st }) => `<span class="num">${fmtNumber(st.total)}</span>` },
         ],
       });
+    };
+    // 제품별 보기 위 요약: 새상품 | 자산 | 대여 장비 | 총 보유 (지금 목록 기준)
+    const drawSum = (list) => {
+      const box = el.querySelector('[data-holdsum]');
+      const fresh = list.reduce((a, r) => a + r.s.total, 0);
+      if (!holdReady) { box.innerHTML = `<div class="kpis hold-kpis"><div class="card kpi"><div class="label">새상품</div><div class="value num">${fmtNumber(fresh)}</div><div class="sub">판매·출고 기준</div></div><div class="card kpi"><div class="label">자산 · 대여 장비</div><div class="value">…</div><div class="sub">불러오는 중</div></div></div>`; return; }
+      const byStatus = {}; let assets = 0; let rental = 0; let out = 0;
+      list.forEach(({ h }) => { if (!h) return; assets += h.assets; rental += h.rental; out += h.rentalOut; Object.entries(h.byStatus).forEach(([k, n]) => { byStatus[k] = (byStatus[k] || 0) + n; }); });
+      box.innerHTML = `<div class="kpis hold-kpis">
+        <div class="card kpi"><div class="label">새상품</div><div class="value num">${fmtNumber(fresh)}</div><div class="sub">판매·출고·발주 기준</div></div>
+        <div class="card kpi"><div class="label">자산 (리퍼·중고·전시 등)</div><div class="value num">${fmtNumber(assets)}</div><div class="sub">${escapeHtml(statusEntries(byStatus).map(([k, n]) => `${codeName('ASSET_STATUS', k)} ${fmtNumber(n)}`).join(' · ') || '없음')}</div></div>
+        <div class="card kpi"><div class="label">대여 장비</div><div class="value num">${fmtNumber(rental)}</div><div class="sub">${out ? `대여 중 ${fmtNumber(out)}` : '모두 회사에 있음'}</div></div>
+        <div class="card kpi hold-all"><div class="label">총 보유 (참고)</div><div class="value num">${fmtNumber(fresh + assets + rental)}</div><div class="sub">새상품 + 자산 + 대여 장비</div></div>
+      </div>`;
     };
     const draw = () => {
       el.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === view)));
       el.querySelector('[data-whcards]').hidden = view !== 'wh';
+      el.querySelector('[data-holdsum]').hidden = view === 'wh';
       if (view === 'wh') { drawWh(); return; }
       const list = rows();
+      drawSum(list);
       renderTable(el.querySelector('[data-table]'), {
         rows: list, page, pageSize: 50, onPage: (n) => { page = n; draw(); },
         empty: '<strong>조건에 맞는 제품이 없습니다</strong>',
@@ -197,7 +235,9 @@ export default {
           { label: '모델코드', html: (r) => `<span class="td-main">${escapeHtml(r.p.groupId || r.p.id)}</span>` },
           { label: '제품', html: (r) => `<div>${escapeHtml(r.p.name.length > 34 ? `${r.p.name.slice(0, 34)}…` : r.p.name)}</div><div class="td-sub">${escapeHtml(codeName('BRAND', r.p.brandCode))} · ${escapeHtml(codeName('CATEGORY', r.p.categoryCode))}</div>` },
           ...whs().map((w) => ({ label: w.name, align: 'r', html: (r) => `<span class="num ${(r.by[w.id] || 0) < 0 || (w.id === base?.id && r.s.baseLow) ? 'diff-neg' : ''}">${fmtNumber(r.by[w.id] || 0)}</span>` })),
-          { label: '합계', align: 'r', html: (r) => `<strong class="num ${r.s.totalLow ? 'diff-neg' : ''}">${fmtNumber(r.s.total)}</strong>` },
+          { label: '새상품 합계', align: 'r', html: (r) => `<strong class="num ${r.s.totalLow ? 'diff-neg' : ''}">${fmtNumber(r.s.total)}</strong>` },
+          { label: '자산 · 대여 장비', html: (r) => otherChips(r.p, r.h) },
+          { label: '총 보유', align: 'r', html: (r) => (holdReady ? `<span class="num hold-total" title="새상품 ${fmtNumber(r.s.total)} + 자산 ${fmtNumber(r.h?.assets || 0)} + 대여 장비 ${fmtNumber(r.h?.rental || 0)} (참고용 — 판매·발주는 새상품 기준)">${fmtNumber(r.all)}</span>` : '<span class="td-sub">…</span>') },
           { label: '안전재고', align: 'r', html: (r) => `<span class="td-sub num">${fmtNumber(r.p.safetyStock)} / ${fmtNumber(r.p.baseSafetyStock)}</span>` },
           { label: '30일 출고', align: 'r', html: (r) => (forecast ? `<span class="num">${fmtNumber(forecast.byProduct.get(r.p.id)?.out || 0)}</span>` : '<span class="td-sub">…</span>') },
           { label: '소진 예상', align: 'r', html: (r) => { if (!forecast) return '<span class="td-sub">…</span>'; const f = forecast.byProduct.get(r.p.id); const urgent = f && f.daysLeft <= forecast.lead; return `<span class="num ${urgent ? 'diff-neg' : ''}">${daysLeftLabel(f)}</span>`; } },
@@ -217,7 +257,7 @@ export default {
       if (e.target.closest('[data-csv]') && view === 'wh') {
         downloadText(`창고재고_${warehouseLabel(selWh)}_${dateString()}.csv`, toCsv([
           { label: '창고', value: () => warehouseLabel(selWh) }, { label: '모델코드', value: (r) => r.p.groupId }, { label: '제품명', value: (r) => r.p.name },
-          { label: '브랜드', value: (r) => codeName('BRAND', r.p.brandCode) }, { label: '수량', value: (r) => r.by[selWh] || 0 }, { label: '전체', value: (r) => r.s.total },
+          { label: '브랜드', value: (r) => codeName('BRAND', r.p.brandCode) }, { label: '새상품', value: (r) => r.by[selWh] || 0 }, { label: '자산', value: (r) => r.h?.assetWh?.[selWh] || 0 }, { label: '새상품전체', value: (r) => r.s.total },
         ], whRows()));
         return;
       }
@@ -228,13 +268,18 @@ export default {
           { label: '제품ID', value: (r) => r.p.id }, { label: '모델코드', value: (r) => r.p.groupId }, { label: '제품명', value: (r) => r.p.name },
           { label: '브랜드', value: (r) => codeName('BRAND', r.p.brandCode) }, { label: '분류', value: (r) => codeName('CATEGORY', r.p.categoryCode) },
           ...whs().map((w) => ({ label: w.name, value: (r) => r.by[w.id] || 0 })),
-          { label: '합계', value: (r) => r.s.total }, { label: '안전재고', value: (r) => r.p.safetyStock }, { label: '기준창고안전재고', value: (r) => r.p.baseSafetyStock },
+          { label: '새상품합계', value: (r) => r.s.total }, { label: '자산', value: (r) => r.h?.assets || 0 }, { label: '자산내역', value: (r) => assetText(r.h) },
+          { label: '대여장비', value: (r) => r.h?.rental || 0 }, { label: '총보유', value: (r) => r.all },
+          { label: '안전재고', value: (r) => r.p.safetyStock }, { label: '기준창고안전재고', value: (r) => r.p.baseSafetyStock },
           { label: '30일출고', value: (r) => forecast?.byProduct.get(r.p.id)?.out ?? '' }, { label: '소진예상일', value: (r) => { const f = forecast?.byProduct.get(r.p.id); return f && f.daysLeft !== Infinity ? Math.floor(f.daysLeft) : ''; } },
           { label: '전체부족', value: (r) => (r.s.totalLow ? 'Y' : '') }, { label: '기준창고부족', value: (r) => (r.s.baseLow ? 'Y' : '') },
         ], rows()));
       }
     });
     unsubscribe = onStateChange(draw);
+    Promise.all([loadAssets(), loadRentalItems(), loadRentals()])
+      .then(() => { holdReady = true; if (el.isConnected) draw(); })
+      .catch((err) => toast(`자산·대여 장비 수량을 불러오지 못했습니다: ${err.message}`, 'error'));
     buildForecast(30).then((f) => { forecast = f; draw(); if (params?.get('view') === 'order') openOrderSuggest(); })
       .catch((err) => toast(`소진 예상을 계산하지 못했습니다: ${err.message}`, 'error'));
   },

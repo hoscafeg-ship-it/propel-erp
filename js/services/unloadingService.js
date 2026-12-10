@@ -8,7 +8,7 @@ import { driveApi, ApiError } from './api.js';
 import { getSetting, setSetting } from './dbService.js';
 import { ledgerBetween, postInOut, cancelTxn } from './transactionService.js';
 import { dateString } from '../utils/formatter.js';
-import { resolve, addMappings } from './dictionaryService.js';
+import { resolve, rememberChoices, refreshCatalog } from './dictionaryService.js';
 import { quickCreateProducts } from './productService.js';
 import { inferProduct } from '../utils/productInference.js';
 import { openZip, listSheets, readSheets, blobSource } from '../utils/xlsxRange.js';
@@ -74,6 +74,7 @@ export async function readAllSchedules() {
   if (book.schedules) return book.schedules;
   const sheets = book.sheets.filter((x) => !x.hidden);
   book.sheetData = await readSheets(book.zip, sheets);
+  try { await refreshCatalog(); } catch { /* 못 읽으면 이 컴퓨터의 사전으로 */ }
   return reparseSchedules();
 }
 
@@ -121,7 +122,7 @@ export async function registerFromSchedule(rows) {
   // 모델번호 칸 글자가 모델코드와 똑같으면 사전 없이도 찾으므로 기억하지 않음
   const pairs = want.filter((r) => !failed.has(r.modelCode) && exists(r.modelCode) && compactCode(r.rawModel) !== compactCode(r.modelCode))
     .map((r) => ({ rawName: r.rawModel, modelCode: r.modelCode }));
-  const mapped = pairs.length ? await addMappings(pairs, '하역일정') : 0;
+  const mapped = pairs.length ? await rememberChoices(pairs, '하역일정') : 0;
   reparseSchedules();
   return { created, errors, mapped };
 }
