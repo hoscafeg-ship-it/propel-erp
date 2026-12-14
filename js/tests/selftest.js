@@ -118,6 +118,10 @@ async function run() {
   const pages = document.querySelectorAll('#print-area .ul-page');
   check('라벨: 반품 번호와 그 리퍼 자산 번호를 같이 골라도 A4 한 장', pages.length === 1, `${pages.length}장`);
   check('라벨: 리퍼가 된 반품은 "리퍼 · 반품에서"로 표시', /리퍼/.test(pages[0]?.querySelector('.ul-kind')?.textContent || ''), pages[0]?.querySelector('.ul-kind')?.textContent);
+  document.getElementById('print-area')?.remove(); document.getElementById('print-style')?.remove();
+  await printLabelsFor([s.id, q.id]); // 수리·검수 화면에서 라벨 인쇄 → 처음 반품 라벨(R) 그대로
+  const pages2 = document.querySelectorAll('#print-area .ul-page');
+  check('라벨: 수리·검수 번호로 인쇄해도 처음 반품 라벨(R) 한 장', pages2.length === 1 && (pages2[0]?.textContent || '').includes(r.id), `${pages2.length}장`);
   document.getElementById('print-area')?.remove(); document.getElementById('print-style')?.remove(); window.print = realPrint;
   check('이력에 접수·입고·검수·수리·자산이 모두 있음', ['접수', '입고', '검수 판정', '수리 완료', '자산 등록'].every((w) => u.events.some((e) => e.what.includes(w))), u.events.map((e) => e.what).join(', '));
 
@@ -143,6 +147,7 @@ async function run() {
   await navTests();
   await dictionaryTests();
   await damageTests();
+  await sameTimeTests();
   await integrityTests();
 }
 
@@ -443,7 +448,7 @@ async function undoTests2() {
   const r = await R.createRma({ type: '반품', qty: 1, companyCode: 'CO01', productId: p1.id, productName: p1.name, receiver: '완료점검', reason: '점검' });
   await R.completeRma(r, { handler: '점검' });
   u = await findUnit(r.id, { force: true });
-  check('물건 카드 되돌리기 = 처리완료 되돌리기', /처리완료/.test(U.lastUndo(u)?.label || ''), U.lastUndo(u)?.label);
+  check('물건 카드 되돌리기 = 처리 완료 되돌리기', /처리 완료/.test(U.lastUndo(u)?.label || ''), U.lastUndo(u)?.label);
   await U.lastUndo(u).run('잘못 누름');
   const rNow = (await R.loadRma(true)).find((x) => x.id === r.id);
   check('처리완료 되돌리기 → 다시 입고대기 (입고 전 건)', rNow.status === '입고대기' && !rNow.doneDate, rNow.status);
@@ -785,7 +790,19 @@ async function todoTests() {
   const it = await L.createRentalItem({ code: `TD-${tag}`, item: '할일 장비', model: 'TD' });
   const rt = await L.startRental(it, { renter: '늦은손님', startDate: d(-5), dueDate: d(-2) });
   t = await find(it.code);
-  check('반납 예정일 지남 → "반납 지남" 급함, 며칠 지났는지', t?.level === 'danger' && t.label === '반납 지남' && t.days === 2, JSON.stringify(t));
+  check('반납 예정일 지남 → "반납 지남" 급함, 며칠 지났는지', t?.level === 'danger' && t.label === '반납 지남 · 고객 연락' && t.days === 2, JSON.stringify(t));
+  {
+    const K = await import('../services/contactService.js');
+    const { findUnit } = await import('../services/unitService.js');
+    await K.logContact(await findUnit(it.code, { force: true }), '통화 · 내일 보내기로');
+    t = await find(it.code);
+    check('연락함 기록 → 할 일에 "마지막 연락 오늘"', new RegExp(`마지막 연락 ${d(0).slice(5)}`).test(t?.sub || ''), t?.sub);
+    const cur = (await L.loadRentals(true)).find((x) => x.id === rt.id);
+    const ext = await K.extendRental(cur, d(3), '고객 요청');
+    t = await find(it.code);
+    check('반납일 연장 → 반납 지남에서 빠짐 · 메모에 기록', ext.dueDate === d(3) && /반납일 .* → /.test(ext.memo) && (!t || t.level !== 'danger'), JSON.stringify(t));
+    rt.version = ext.version; rt._row = ext._row; Object.assign(rt, ext);
+  }
   const all = await workItems();
   check('급함이 맨 위', all.findIndex((x) => x.level !== 'danger') === -1 || all.slice(0, all.findIndex((x) => x.level !== 'danger')).every((x) => x.level === 'danger') && all.slice(all.findIndex((x) => x.level !== 'danger')).every((x) => x.level !== 'danger'));
   await L.returnRental(rt, { condition: '정상' });
@@ -962,18 +979,47 @@ async function damageTests() {
   check('파손 접수 → 보상 신청 전 · 수리·폐기 보류', C.compHold(rr) && C.compInfo(rr).status === '' && C.compInfo(rr).target);
   rr = await C.editCompDetails(rr, { receivedDate: d(-10) });
   let i = C.compInfo(rr);
-  check('고객 수령일을 넣으면 그 날 + 14일이 기한 (D-4)', i.due?.due === d(4) && i.due.left === 4 && i.due.basis === '고객 수령일', JSON.stringify(i.due));
+  check('기준일(고객 수령일)을 넣으면 그 날 + 14일이 기한 (D-4)', i.due?.due === d(4) && i.due.left === 4 && /기준일/.test(i.due.basis), JSON.stringify(i.due));
+  check('사유를 파손에서 바꾸면 확인 없이는 막힘 (보류가 조용히 풀리지 않게)', /보류/.test((await throwsAsync(() => R.updateRmaInfo(rr, { reasonCode: 'RR01' })))?.message || ''));
+  {
+    const r2 = await R.createRma({ type: '반품', qty: 1, companyCode: 'CO01', productId: p.id, productName: p.name, receiver: `사유변경${tag}`, reasonCode: 'RR05', reason: '점검' });
+    const r2b = await R.updateRmaInfo(await fresh(r2.id), { reasonCode: 'RR01', releaseHold: true });
+    check('확인하고 사유를 바꾸면 보류 풀림 + 보상 메모에 기록', !C.compHold(r2b) && /보류 풀림/.test(r2b.compMemo || ''), r2b.compMemo);
+    await R.cancelRma(await fresh(r2.id), '점검 끝');
+    // 반품 오는 길에 깨진 건 (사유가 파손이 아님): 신고 기한은 우리가 받은 날 기준
+    const r3 = await R.createRma({ type: '반품', qty: 1, companyCode: 'CO01', productId: p.id, productName: p.name, receiver: `반품파손${tag}`, reasonCode: 'RR01', reason: '단순 변심' });
+    const r3b = await R.receiveRma(await fresh(r3.id), { warehouseId: wh, condition: '불량', symptom: '상자 찌그러짐', arrivedDate: d(-3) });
+    const due3 = C.compDue(r3b);
+    check('반품 오는 길 파손(다른 사유): 기한 기준 = 우리 입고일', due3?.basis === '우리 입고일' && due3.base === d(-3) && due3.left === 11, JSON.stringify(due3));
+    const ar3 = await C.applyComp(r3b, { carrier: '한진택배' });
+    check('파손 사유가 아닌 건도 보상 신청 가능 (보류는 없음)', ar3.compStatus === '신청' && !C.compHold(ar3));
+  }
   let t = (await workItems({ force: true })).find((x) => x.id === r.id && /보상/.test(x.label));
   check('할 일: "택배사 보상 신청 (D-4)"', t?.label === '택배사 보상 신청 (D-4)' && t.level === 'warn', JSON.stringify(t));
+  check('보상 신청 전 "정상 입고" → 막힘 (팔 수 있는 재고가 되지 않게)', held(await throwsAsync(() => R.receiveRma(rr, { warehouseId: wh, condition: '정상' }))));
+  {
+    const { actionFor } = await import('../components/unitActions.js');
+    const a0 = actionFor(await findUnit(r.id, { force: true }));
+    check('카드: 보상 신청 전 입고는 "불량 → 검수 대기"만', a0?.key === 'receive' && !/value="정상"/.test(a0.html) && /value="불량"/.test(a0.html), a0?.html?.slice(0, 200));
+  }
   await R.receiveRma(rr, { warehouseId: wh, condition: '불량', symptom: '손잡이 깨짐' });
   const q = (await R.loadInspections(true)).find((x) => x.sourceId === r.id && x.status === '대기');
   check('보상 신청 전 검수 "폐기" → 막힘', held(await throwsAsync(() => R.resolveInspection(q, { result: 'DISPOSED', warehouseId: wh }))));
   check('보상 신청 전 "택배사에 넘김" → 막힘', held(await throwsAsync(() => R.resolveInspection(q, { result: '택배사인계', warehouseId: wh }))));
-  await R.resolveInspection(q, { result: 'REPAIR', warehouseId: wh, memo: '수리' });
+  check('보상 신청 전 검수 "리퍼 → 자산" → 막힘', held(await throwsAsync(() => R.resolveInspection(q, { result: 'REFURB', warehouseId: wh }))));
+  check('보상 신청 전 검수 "정상" → 막힘', held(await throwsAsync(() => R.resolveInspection(q, { result: '정상', warehouseId: wh }))));
+  {
+    const { actionFor } = await import('../components/unitActions.js');
+    const a1 = actionFor(await findUnit(r.id, { force: true }));
+    check('카드: 보상 신청 전 검수 판정은 "수리 진행"만', a1?.key === 'inspect' && /value="REPAIR"/.test(a1.html) && !/value="REFURB"|value="정상"|value="DISPOSED"/.test(a1.html));
+  }
+  await R.resolveInspection(q, { result: 'REPAIR', warehouseId: wh, memo: '외관 깨짐 확인' });
   let u = await findUnit(r.id, { force: true });
+  check('이력: 검수 판정에 메모가 보임', u.events.some((x) => x.what === '검수 판정' && /외관 깨짐 확인/.test(x.detail)), u.events.map((x) => `${x.what}:${x.detail}`).join(' | '));
   check('검수 수리 진행 → 수리 대기 (진단)', u.phase === 'repairwait' && /진단/.test(u.status), `${u.phase} ${u.status}`);
   await S.saveDiagnosis(u.repairs[0], '손잡이 파손', { partsNeed: 'Y' });
   u = await findUnit(r.id, { force: true });
+  check('이력: 수리 접수 줄에 진단이 보임', u.events.some((x) => x.what === '수리 접수' && /진단: 손잡이 파손 \(부품 필요\)/.test(x.detail)), u.events.map((x) => `${x.what}:${x.detail}`).join(' | '));
   check('부품 필요 → 수리 대기 · 필요한 부품 적기', u.phase === 'repairwait' && S.stageOf(u.repairs[0]).key === 1, u.status);
   await S.addPart(u.repairs[0], { name: '손잡이 ASSY', qty: 1, procure: '발주', unitCost: 12000 });
   u = await findUnit(r.id, { force: true });
@@ -986,6 +1032,14 @@ async function damageTests() {
   check('보상 신청 전 수리 완료 → 막힘', held(await throwsAsync(() => S.completeRepair(u.repairs[0], { content: '손잡이 교체' }))));
   check('보상 신청 전 수리 불가(폐기) → 막힘', held(await throwsAsync(() => S.finishRepair(u.repairs[0], { result: '폐기', warehouseId: wh }))));
   rr = await fresh(r.id);
+  {
+    // 사진: 여러 장 중 중간에 실패해도 앞 사진은 기록 / 그사이 다른 사람이 연 보상 창(옛 버전)으로도 신청 가능
+    const img = (n) => new File([new Uint8Array(200)], `p${n}.jpg`, { type: 'image/jpeg' });
+    const big = new File([new Uint8Array(11 * 1048576)], 'big.png', { type: 'image/png' });
+    const er = await throwsAsync(() => C.attachCompPhotos(rr, [img(1), img(2), big, img(4)], '외박스'));
+    const after = await fresh(r.id);
+    check('사진 4장 중 3번째에서 실패 → 앞 2장은 기록, 몇 장 남았는지 알려 줌', C.compPhotosOf(after).length === 2 && /2장은 올려 기록했고/.test(er?.message || '') && /2장은 올리지 못했습니다/.test(er?.message || ''), `${C.compPhotosOf(after).length}장 · ${er?.message}`);
+  }
   const noCarrier = await throwsAsync(() => C.applyComp(rr, {}));
   check('택배사 없이 신청 → 알아듣게 거절', noCarrier && /택배사/.test(noCarrier.message), noCarrier?.message);
   rr = await C.applyComp(rr, { carrier: 'CJ대한통운', trackingNo: '1234 5678 9012', accidentNo: 'A-77' });
@@ -1084,3 +1138,113 @@ run().then(() => {
   check(`점검 도중 멈춤: ${e.message}`, false, e.stack);
   window.SELFTEST = { done: true, total: results.length, fail: results.filter((r) => !r.ok).length, error: e.message };
 });
+
+// ---------- 20. 동시 사용 · 다시 누르기 · 되돌리기 · 보상 숫자 ----------
+async function sameTimeTests() {
+  section('20. 동시 사용 · 신호 끊겨 다시 누르기 · 되돌리기 · 보상 숫자');
+  const R = await import('../services/rmaService.js');
+  const S = await import('../services/repairService.js');
+  const C = await import('../services/compensationService.js');
+  const T = await import('../services/transactionService.js');
+  const U = await import('../services/undoService.js');
+  const { table } = await import('../services/api.js');
+  const { SHEET } = await import('../core/schema.js');
+  const { stockByProduct } = await import('../services/inventoryService.js');
+  const wh = state.warehouses.find((w) => w.active !== 'N').id;
+  const p = state.products.filter((x) => x.active !== 'N')[16];
+  const tag = String(Date.now()).slice(-5);
+  const qty = () => stockByProduct().get(p.id)?.byWarehouse?.[wh] || 0;
+  const fresh = async (id) => (await R.loadRma(true)).find((x) => x.id === id);
+  const mk = (extra = {}) => R.createRma({ type: '반품', qty: 1, companyCode: 'CO01', productId: p.id, productName: p.name, receiver: `동시${tag}`, reasonCode: 'RR02', reason: '점검', ...extra });
+  // 한 번만 시트 쓰기를 실패시킴 (휴대폰 신호가 끊긴 것처럼)
+  const failOnce = (sheet) => { const real = table.writeRow; let done = false; table.writeRow = async (sh, row, obj) => { if (!done && sh === sheet) { done = true; table.writeRow = real; const e = new Error('네트워크 끊김 (시험)'); e.code = 'network'; throw e; } return real.call(table, sh, row, obj); }; return () => { table.writeRow = real; }; };
+
+  // 1) 검수 "정상" 중 신호 끊김 → 다시 눌러도 재고 +1 한 번만
+  const r1 = await mk();
+  await R.receiveRma(await fresh(r1.id), { warehouseId: wh, condition: '불량', symptom: '점검' });
+  const q1 = (await R.loadInspections(true)).find((x) => x.sourceId === r1.id && x.status === '대기');
+  const s0 = qty();
+  const undoFail = failOnce(SHEET.INSPECTIONS);
+  const e1 = await throwsAsync(() => R.resolveInspection(q1, { result: '정상', warehouseId: wh }));
+  undoFail();
+  await R.resolveInspection(q1, { result: '정상', warehouseId: wh }); // 같은 화면에서 다시 누름 (옛 버전 그대로)
+  check('검수 "정상" 저장 중 끊김 → 다시 눌러도 재고 +1 한 번만', e1 && qty() === s0 + 1, `${e1?.message} / ${s0} → ${qty()}`);
+
+  // 2) 불량 입고 중 끊김 → 다시 눌러도 검수 대기 1건만
+  const r2 = await mk();
+  const undo2 = failOnce(SHEET.RMA);
+  const e2 = await throwsAsync(() => R.receiveRma(r2, { warehouseId: wh, condition: '불량', symptom: '점검' }));
+  undo2();
+  await R.receiveRma(r2, { warehouseId: wh, condition: '불량', symptom: '점검' });
+  const q2 = (await R.loadInspections(true)).filter((x) => x.sourceId === r2.id && x.status === '대기');
+  check('불량 입고 중 끊김 → 다시 눌러도 검수 대기 1건만', e2 && q2.length === 1, `${q2.length}건`);
+
+  // 3) 같은 주문번호를 두 사람이 동시에 출고 → 한 번만
+  const no = `9${tag}${String(Date.now()).slice(-6)}`;
+  await T.postInOut({ type: 'IN_GENERAL', warehouseId: wh, items: [{ productId: p.id, qty: 5 }], memo: '동시 출고 점검' });
+  const out = (who) => T.postInOut({ type: 'OUT_ONLINE', warehouseId: wh, companyCode: 'CO01', refNo: no, items: [{ productId: p.id, qty: 1 }], memo: `동시 출고 ${who}`, allowNegative: true });
+  const res3 = await Promise.allSettled([out('휴대폰'), out('PC')]);
+  check('같은 주문번호 동시 출고 → 하나만 나가고 하나는 "이미 출고된 주문번호"', res3.filter((x) => x.status === 'fulfilled').length === 1 && /이미 출고된 주문번호/.test(res3.find((x) => x.status === 'rejected')?.reason?.message || ''), res3.map((x) => x.status).join(','));
+
+  // 4) 입고 되돌리기 중 다른 사람이 같은 건을 바꿈 → 재고도 그대로 (반쪽 되돌리기 없음)
+  const r4 = await mk();
+  const in4 = await R.receiveRma(await fresh(r4.id), { warehouseId: wh, condition: '정상' });
+  const s4 = qty();
+  await C.attachCompPhotos(in4, [new File([new Uint8Array(100)], 'x.jpg', { type: 'image/jpeg' })], '외박스'); // 다른 사람이 사진 올림 → 버전 바뀜
+  const realRead = table.read; let calls = 0;
+  table.read = async function (sh, ...rest) { const rows = await realRead.call(table, sh, ...rest); if (sh === SHEET.RMA && ++calls === 1) return rows.map((x) => (x.id === r4.id ? { ...x, version: in4.version } : x)); return rows; }; // 되돌리기 시작 때는 옛 버전을 봤다고 침
+  const e4 = await throwsAsync(() => U.undoReceive(in4, '시험'));
+  table.read = realRead;
+  const after4 = await fresh(r4.id);
+  check('입고 되돌리기 도중 다른 사람이 바꿈 → 멈추고 재고·기록 모두 그대로', e4?.code === 'conflict' && qty() === s4 && after4.receiveTxnId === in4.receiveTxnId, `${e4?.message} / ${s4} → ${qty()}`);
+  check('되돌리기가 멈춘 뒤 다시 하면 됨 (영영 막히지 않음)', !(await throwsAsync(() => U.undoReceive(after4, '시험 다시'))) && qty() === s4 - 1);
+
+  // 5) 폐기 판정 되돌리기 → 자산이 "판정 취소"로 남아 따로 떨어진 물건이 생기지 않음
+  const r5 = await mk();
+  await R.receiveRma(await fresh(r5.id), { warehouseId: wh, condition: '불량', symptom: '점검' });
+  const q5 = (await R.loadInspections(true)).find((x) => x.sourceId === r5.id && x.status === '대기');
+  const d5 = await R.resolveInspection(q5, { result: 'DISPOSED', warehouseId: wh });
+  await U.undoInspection(d5, '잘못 고름');
+  const a5 = (await table.read(SHEET.ASSETS)).find((a) => a.id === d5.resultAssetId);
+  const { findUnit } = await import('../services/unitService.js');
+  check('폐기 판정 되돌리기 → 자산은 "판정 취소"로 닫히고 따로 떨어진 물건으로 안 보임', /판정 취소/.test(a5?.closeReason || '') && !(await findUnit(a5.id, { force: true })), a5?.closeReason);
+
+  // 6) 수리 불가 되돌리기 → 함께 뺀 부품 줄이 원래대로 / 수리 완료 되돌려도 공임 남음
+  const q6 = (await R.loadInspections(true)).find((x) => x.id === q5.id);
+  await R.resolveInspection(q6, { result: 'REPAIR', warehouseId: wh, memo: '점검' });
+  let rep = (await S.loadRepairs(true)).find((x) => x.inspectionId === q6.id && x.status === '진행');
+  await S.addPart(rep, { name: '시험 부품', qty: 1, procure: '발주', unitCost: 5000 });
+  rep = (await S.loadRepairs(true)).find((x) => x.id === rep.id);
+  const g6 = await S.finishRepair(rep, { result: '부품용', warehouseId: wh, memo: '시험' });
+  await U.undoRepairFinish(g6, '잘못 고름');
+  const part6 = (await table.read(SHEET.REPAIR_PARTS)).find((x) => x.repairId === rep.id);
+  check('수리 불가 되돌리기 → 같이 뺀 부품 줄이 "발주필요"로 돌아옴', part6?.state === '발주필요', `${part6?.state} · ${part6?.memo}`);
+  await table.writeRow(SHEET.REPAIR_PARTS, part6._row, { ...part6, state: '취소' }); // 부품 없이 고침
+  rep = (await S.loadRepairs(true)).find((x) => x.id === rep.id);
+  const c6 = await S.completeRepair(rep, { content: '시험', laborCost: 15000 });
+  const b6 = await U.undoRepairComplete(c6, '잘못 고름');
+  check('수리 완료 되돌려도 공임은 남음 (다시 완료할 때 채워짐)', b6.laborCost === 15000, b6.laborCost);
+
+  // 6-1) 물건 카드: 아무것도 고르지 않고 "처리하기" → 첫 번째 선택지로 몰래 처리되지 않음
+  {
+    const { actionFor, runAction } = await import('../components/unitActions.js');
+    const r8 = await mk();
+    const u8 = await findUnit(r8.id, { force: true });
+    const act8 = actionFor(u8);
+    const form = document.createElement('div'); form.innerHTML = act8.html;
+    const s8 = qty();
+    const e8 = await throwsAsync(() => runAction(act8, form));
+    const after8 = await fresh(r8.id);
+    check('카드: 아무것도 안 고르고 처리하기 → "골라 주세요", 입고 안 됨', act8.key === 'receive' && /골라 주세요/.test(e8?.message || '') && !after8.arrivedDate && qty() === s8, e8?.message);
+  }
+  // 7) 보상 숫자: 승인 금액 확인 · 운임 두 번 청구 방지 · 택배사 이름 맞춤
+  check('택배사 이름: "CJ 대한통운"·"cj"·"대한통운" → CJ대한통운', ['CJ 대한통운', 'cj', '대한통운'].every((x) => C.normalizeCarrier(x) === 'CJ대한통운') && C.normalizeCarrier('천일택배') === '천일택배');
+  const r7 = await mk({ reasonCode: 'RR05', reason: '파손 점검' });
+  let c7 = await C.applyComp(await fresh(r7.id), { carrier: 'cj 대한통운', amount: 20000, trackingNo: '1234-5678-9012' });
+  check('신청: 택배사 이름 맞춤 · 송장 하이픈 정리', c7.compCarrier === 'CJ대한통운' && c7.compTrackingNo === '123456789012', `${c7.compCarrier} ${c7.compTrackingNo}`);
+  const over = await throwsAsync(() => C.recordResult(c7, { result: '승인', approved: 200000 }));
+  check('승인 금액이 청구 금액보다 크면 확인 없이는 막힘', over && /보다 큽니다/.test(over.message), over?.message);
+  c7 = await C.recordResult(c7, { result: '승인', approved: 20000 });
+  const fake = { ...c7, claimStatus: '입금완료', settledAmount: 3000 };
+  check('배송비 청구로 운임을 따로 받았으면 보상 제안에서 운임 빼고, 손실에서는 받은 돈을 뺌', C.suggestAmount(fake).freightClaimed && C.suggestAmount(fake).freight === 0 && C.compLoss(fake).freightBack === 3000);
+}

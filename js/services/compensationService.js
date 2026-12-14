@@ -1,9 +1,10 @@
 // 택배사 파손 보상: 물건 처리(입고 → 검수 → 수리 → 판매 등록)와 따로 가는 "돈 갈래"
 //   신청(사고 접수) → 서류 제출(사진·수리비) → 결과(승인·부분 승인·반려). 받지 않기로 하면 "보상 안 함"
 //   입금 확인은 하지 않습니다(결과에 적은 승인 금액까지만).
-// 규칙: 사유가 파손(RR05)인 건은 보상을 신청하거나 "보상 안 함"을 고르기 전에는 수리 완료·폐기·택배사 인계를 할 수 없습니다
-//   (택배사가 물건을 확인하기 전에 물건이 바뀌거나 없어지지 않게).
-// 기한: 택배 표준약관 제25조 — 고객이 받은 날부터 14일 안에 택배사에 알려야 함. 고객 수령일(입력) > 출고일 > 접수일 순으로 기준을 잡음
+// 규칙: 사유가 파손(RR05)인 건은 보상을 신청하거나 "보상 안 함"을 고르기 전에는 정상 입고 · 검수 판정(수리 진행 말고는 모두) ·
+//   수리 완료 · 수리 불가(폐기·부품용·택배사 인계)를 할 수 없습니다 (택배사가 물건을 확인하기 전에 물건이 바뀌거나 없어지지 않게).
+// 기한: 택배 표준약관 제25조 — 받은 날부터 14일 안에 택배사에 알려야 함. 기준일: 직접 넣은 기준일(고객 수령일 칸) >
+//   파손 사유면 출고일(고객에게 갈 때 깨짐) / 다른 사유면 우리 입고일(반품 오는 길에 깨짐) > 접수일
 // 시트: 반품교환 시트 맨 뒤 열(보상상태·보상택배사·…·파손사진). 예전 처리상태 "보상신청·보상완료·…" 건도 그대로 읽음
 import { SHEET } from '../core/schema.js';
 import { state, notifyStateChange } from '../core/state.js';
@@ -16,6 +17,14 @@ export const DAMAGE_REASON = 'RR05';
 export const COMP_RESULTS = ['승인', '부분승인', '반려'];
 export const COMP_STATUSES = ['신청', '서류제출', ...COMP_RESULTS, '안함'];
 export const CARRIERS = ['CJ대한통운', '롯데택배', '한진택배', '로젠택배', '우체국택배', '경동택배', '대신택배', '쿠팡(로켓배송)'];
+// 자주 쓰는 줄임말·띄어쓰기 → 정해진 이름 (택배사별 합계가 "CJ"·"CJ 대한통운"으로 쪼개지지 않게)
+const CARRIER_ALIAS = [[/^(cj|씨제이|대한통운|cj대한통운|cjlogistics)/, 'CJ대한통운'], [/^(롯데|lotte)/, '롯데택배'], [/^(한진|hanjin)/, '한진택배'], [/^(로젠|logen)/, '로젠택배'],
+  [/^(우체국|epost|우편)/, '우체국택배'], [/^경동/, '경동택배'], [/^대신/, '대신택배'], [/^(쿠팡|로켓)/, '쿠팡(로켓배송)']];
+export function normalizeCarrier(v) {
+  const t = String(v || '').trim(); if (!t) return '';
+  const k = t.toLowerCase().replace(/[\s()·._-]/g, '');
+  return CARRIER_ALIAS.find(([re]) => re.test(k))?.[1] || t;
+}
 export const PHOTO_KINDS = ['외박스', '송장', '파손 부위', '기타'];
 export const NOTICE_DAYS = 14;
 const LEGACY = { 보상신청: '신청', 보상완료: '승인', 보상부분승인: '부분승인', 보상반려: '반려' };
@@ -36,9 +45,12 @@ export const compHold = (r) => !!r && isDamage(r) && !compStatusOf(r) && r.statu
 
 /** 보상 신고 기한: { due, basis, base, left(남은 날, 음수면 지남) } */
 export function compDue(r, today = dateString()) {
-  const base = r?.compReceivedDate || r?.outDate || r?.acceptDate || '';
+  // 파손 사유(고객에게 가다 깨짐)는 출고일, 다른 사유인데 보상하는 건(반품 오다 깨짐)은 우리가 받은 날
+  const ours = !isDamage(r) && isDate(r?.arrivedDate);
+  const pick = r?.compReceivedDate ? [r.compReceivedDate, '기준일(직접 넣음)'] : ours ? [r.arrivedDate, '우리 입고일']
+    : r?.outDate ? [r.outDate, '출고일'] : r?.arrivedDate && !isDamage(r) ? [r.arrivedDate, '우리 입고일'] : [r?.acceptDate || '', '접수일'];
+  const [base, basis] = pick;
   if (!isDate(base)) return null;
-  const basis = r.compReceivedDate ? '고객 수령일' : r.outDate ? '출고일' : '접수일';
   const due = addDays(base, NOTICE_DAYS);
   return { due, basis, base, left: dayGap(today, due) };
 }
@@ -70,7 +82,7 @@ export function compInfo(r) {
 /** 수리·폐기 전에 부름 (잠금 안, 시트에서 새로 읽은 반품 행으로). what = '수리 완료' 등 */
 export function assertNotHeld(rma, what) {
   if (!compHold(rma)) return;
-  throw new ApiError('validation', `파손 건(${rma.id})은 택배사 보상을 먼저 신청해야 ${what}할 수 있습니다. 물건 카드나 반품/교환 화면의 "택배사 보상"에서 신청하거나, 보상을 받지 않을 거면 "보상 안 함"을 골라 주세요.`);
+  throw new ApiError('validation', `파손 건(${rma.id})은 택배사 보상을 먼저 신청해야 합니다 (막힌 처리: ${what}). 물건 카드나 반품/교환 화면의 "택배사 보상"에서 신청하세요. 제품에 이상이 없거나 보상을 받지 않을 거면 "보상 안 함"에 이유(예: 제품 정상)를 적으면 바로 진행됩니다.`);
 }
 
 /** 이 반품에서 나온 수리 건들 (취소 제외) */
@@ -91,15 +103,21 @@ export function suggestAmount(rma) {
     parts += s.partsCost || lines.reduce((a, p) => a + (p.unitCost || 0) * (p.qty || 0), 0);
     labor += s.laborCost || 0;
   });
-  let freight = 0;
-  try { freight = state.rmaFreight ? freightSummary(rma).total : 0; } catch { freight = 0; }
-  return { parts, labor, freight, total: parts + labor + freight, repaired: reps.some((s) => ['수리완료', '완료'].includes(s.status)), repairs: reps };
+  let freightAll = 0;
+  try { freightAll = state.rmaFreight ? freightSummary(rma).total : 0; } catch { freightAll = 0; }
+  // 운임을 이미 "배송비 청구"로 따로 청구했으면 보상 청구에서는 뺌 (같은 운임을 두 번 청구하지 않게)
+  const freightClaimed = ['청구함', '입금완료', '일부입금'].includes(rma.claimStatus || '');
+  const freight = freightClaimed ? 0 : freightAll;
+  return { parts, labor, freight, freightAll, freightClaimed, total: parts + labor + freight, repaired: reps.some((s) => ['수리완료', '완료'].includes(s.status)), repairs: reps };
 }
 
 // ---------- 저장 ----------
+// 보상 칸은 잠금 안에서 최신 행을 다시 읽어 그 위에 보상 칸만 덮어씀 → 그사이 다른 사람이 사진을 올리거나
+// 입고·검수를 해도 실패하지 않음. 단계가 이미 바뀌었으면(예: 다른 사람이 먼저 신청) 각 저장 함수가 최신 행을 보고 막음
 async function freshRma(rma) {
-  const cur = await table.readRow(SHEET.RMA, rma._row);
-  if (!cur || cur.id !== rma.id || cur.version !== rma.version) throw new ApiError('conflict', '다른 사용자가 먼저 이 반품·교환 건을 바꿨습니다. 새로고침한 뒤 다시 확인해 주세요.');
+  let cur = rma._row ? await table.readRow(SHEET.RMA, rma._row) : null;
+  if (!cur || cur.id !== rma.id) cur = (await table.read(SHEET.RMA)).find((x) => x.id === rma.id) || null; // 행이 밀렸으면 번호로 찾음
+  if (!cur) throw new ApiError('validation', '반품·교환 건을 찾을 수 없습니다. 새로고침해 주세요.');
   return cur;
 }
 async function saveComp(rma, label, fn) {
@@ -120,8 +138,8 @@ async function saveComp(rma, label, fn) {
 const note = (old, add) => [old, add].filter(Boolean).join(' / ').slice(0, 500);
 const detailPatch = (v) => {
   const p = {};
-  if (v.carrier !== undefined) p.compCarrier = String(v.carrier || '').trim().slice(0, 50);
-  if (v.trackingNo !== undefined) p.compTrackingNo = String(v.trackingNo || '').replace(/\s/g, '').slice(0, 50);
+  if (v.carrier !== undefined) p.compCarrier = normalizeCarrier(v.carrier).slice(0, 50);
+  if (v.trackingNo !== undefined) p.compTrackingNo = String(v.trackingNo || '').replace(/[\s-]/g, '').slice(0, 50);
   if (v.accidentNo !== undefined) p.compAccidentNo = String(v.accidentNo || '').trim().slice(0, 50);
   if (v.receivedDate !== undefined) {
     if (v.receivedDate && !isDate(v.receivedDate)) throw new ApiError('validation', '고객 수령일을 날짜로 넣어 주세요.');
@@ -164,6 +182,8 @@ export function recordResult(rma, v = {}) {
     if (!COMP_RESULTS.includes(v.result)) throw new ApiError('validation', '승인·부분 승인·반려 중에서 골라 주세요.');
     const approved = v.result === '반려' ? 0 : money(v.approved);
     if (v.result !== '반려' && !approved) throw new ApiError('validation', '승인 금액을 넣어 주세요.');
+    const claimed = money(v.amount) || cur.compAmount || 0;
+    if (claimed && approved > claimed && !v.overOk) throw new ApiError('validation', `승인 금액(${won(approved)})이 청구 금액(${won(claimed)})보다 큽니다. 0을 더 쳤는지 확인해 주세요.`);
     if (v.result === '반려' && !String(v.memo || '').trim()) throw new ApiError('validation', '반려 이유를 적어 주세요 (다음 신청 때 참고).');
     const day = v.resultDate || dateString();
     if (!isDate(day)) throw new ApiError('validation', '결과 받은 날을 날짜로 넣어 주세요.');
@@ -187,6 +207,11 @@ export function editCompDetails(rma, v = {}) {
   return saveComp(rma, '정보 수정', async (cur) => {
     const p = detailPatch(v);
     if (v.amount !== undefined) p.compAmount = money(v.amount);
+    for (const [k, col, label] of [['appliedDate', 'compAppliedDate', '신청일'], ['docsDate', 'compDocsDate', '서류 제출일']]) {
+      if (v[k] === undefined || (!v[k] && !cur[col])) continue;
+      if (!isDate(v[k])) throw new ApiError('validation', `${label}을 날짜로 넣어 주세요.`);
+      if (cur[col] || (k === 'appliedDate' && compStatusOf(cur))) p[col] = v[k]; // 그 단계를 지난 건만 (예전 건의 빈 신청일은 넣을 수 있음)
+    }
     if (v.memo) p.compMemo = note(cur.compMemo, v.memo);
     return p;
   });
@@ -213,6 +238,13 @@ export function compPhotosOf(r) {
   try { const a = JSON.parse(r?.compPhotos || '[]'); return Array.isArray(a) ? a.filter((x) => x && x.id) : []; } catch { return []; }
 }
 const FOLDER_KEY = 'propel.damagePhotoFolder';
+/** 공용 폴더(시스템 설정 → 파손 사진 공용 폴더): "폴더ID|이름". 비어 있으면 '' */
+export const SHARED_FOLDER_SETTING = '파손사진폴더';
+export function sharedPhotoFolder() {
+  const v = String(state.settings?.find((s) => s.key === SHARED_FOLDER_SETTING)?.value || '');
+  const [id, ...name] = v.split('|');
+  return id ? { id: id.trim(), name: name.join('|').trim() } : null;
+}
 async function photoFolder() {
   const key = `${FOLDER_KEY}.${who()}`;
   try { const saved = localStorage.getItem(key); if (saved) return saved; } catch { /* 새로 만듦 */ }
@@ -227,24 +259,40 @@ export async function attachCompPhotos(rma, files, kind = '파손 부위') {
   const bad = list.find((f) => !/^image\/|^application\/pdf$/.test(f.type));
   if (bad) throw new ApiError('validation', `사진(JPG·PNG) 또는 PDF만 올릴 수 있습니다: ${bad.name}`);
   const k = PHOTO_KINDS.includes(kind) ? kind : '기타';
-  let folder = '';
-  try { folder = await photoFolder(); } catch (e) { console.warn('파손 사진 폴더를 만들지 못해 드라이브 최상위에 올림', e); }
+  // 공용 폴더가 정해져 있으면 거기에(직원 계정이 없어져도 사진이 남게), 아니면 올린 사람 드라이브의 "PROPEL ERP 파손 사진"
+  const shared = sharedPhotoFolder();
+  let folder = shared?.id || '';
+  let warn = '';
+  if (!folder) { try { folder = await photoFolder(); } catch (e) { console.warn('파손 사진 폴더를 만들지 못해 드라이브 최상위에 올림', e); } }
   const added = [];
   const start = compPhotosOf(rma).length;
+  let failed = null;
   for (const [i, file] of list.entries()) {
-    const up = await shrinkImage(file);
-    if (up.size > 10 * 1048576) throw new ApiError('validation', `파일이 너무 큽니다: ${file.name} (10MB 이하)`);
-    const ext = up.type === 'application/pdf' ? 'pdf' : up.type === 'image/png' ? 'png' : 'jpg';
-    const name = `${rma.id}_${k.replace(/\s/g, '')}_${String(start + i + 1).padStart(2, '0')}_${dateString().replace(/-/g, '')}.${ext}`;
-    const meta = (p) => ({ name, mimeType: up.type, parents: p ? [p] : [], appProperties: { propel: 'damagePhoto', rmaId: rma.id } });
-    let f;
-    try { f = await driveApi.upload(up, meta(folder)); } catch (e) {
-      if (folder && (e.status === 404 || e.status === 403)) { try { localStorage.removeItem(`${FOLDER_KEY}.${who()}`); } catch { /* 무시 */ } folder = await photoFolder(); f = await driveApi.upload(up, meta(folder)); } else throw e;
-    }
-    try { await driveApi.shareByLink(f.id); } catch (e) { console.warn('사진 링크 공유 실패 — 올린 사람만 볼 수 있음', e); }
-    added.push({ id: f.id, name, kind: k, type: up.type, link: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view` });
+    try {
+      const up = await shrinkImage(file);
+      if (up.size > 10 * 1048576) throw new ApiError('validation', `파일이 너무 큽니다: ${file.name} (10MB 이하)`);
+      const ext = up.type === 'application/pdf' ? 'pdf' : up.type === 'image/png' ? 'png' : 'jpg';
+      const name = `${rma.id}_${k.replace(/\s/g, '')}_${String(start + i + 1).padStart(2, '0')}_${dateString().replace(/-/g, '')}.${ext}`;
+      const meta = (p) => ({ name, mimeType: up.type, parents: p ? [p] : [], appProperties: { propel: 'damagePhoto', rmaId: rma.id } });
+      let f;
+      try { f = await driveApi.upload(up, meta(folder)); } catch (e) {
+        if (!(folder && (e.status === 404 || e.status === 403))) throw e;
+        if (shared && folder === shared.id) warn = '공용 사진 폴더에 올릴 권한이 없어 내 드라이브에 올렸습니다. 시스템 설정 → "파손 사진 공용 폴더"에서 이 계정으로 폴더를 한 번 골라 주세요.';
+        else { try { localStorage.removeItem(`${FOLDER_KEY}.${who()}`); } catch { /* 무시 */ } }
+        folder = await photoFolder(); f = await driveApi.upload(up, meta(folder));
+      }
+      try { await driveApi.shareByLink(f.id); } catch (e) { console.warn('사진 링크 공유 실패 — 올린 사람만 볼 수 있음', e); }
+      added.push({ id: f.id, name, kind: k, type: up.type, link: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view` });
+    } catch (e) { failed = { e, name: file.name }; break; } // 중간에 끊겨도 이미 올라간 사진은 아래에서 기록
   }
-  return saveCompPhotos(rma, (cur) => [...compPhotosOf(cur), ...added], `사진 ${added.length}장 (${k})`);
+  let saved = rma;
+  if (added.length) saved = await saveCompPhotos(rma, (cur) => [...compPhotosOf(cur), ...added], `사진 ${added.length}장 (${k})`);
+  if (failed) {
+    const msg = `${added.length ? `${added.length}장은 올려 기록했고, ` : ''}"${failed.name}"부터 ${list.length - added.length}장은 올리지 못했습니다: ${failed.e.message || failed.e}. 남은 사진만 다시 올려 주세요.`;
+    throw new ApiError(failed.e.code || 'network', msg);
+  }
+  if (warn) saved = { ...saved, _warn: warn };
+  return saved;
 }
 export function removeCompPhoto(rma, fileId) {
   return saveCompPhotos(rma, (cur) => compPhotosOf(cur).filter((x) => x.id !== fileId), '사진 빼기');
@@ -270,12 +318,15 @@ export const photoCounts = (r) => compPhotosOf(r).reduce((a, x) => { a[x.kind ||
 // ---------- 목록·통계 ----------
 /** 보상 탭에 나올 건: 파손이거나 보상 기록이 있는 건 (취소 중 보상 기록 없는 건 제외) */
 export const isCompRow = (r) => !!compStatusOf(r) || (isDamage(r) && r.status !== '취소');
+/** 보상 검색용 글자 (사고번호·송장번호·택배사) — 송장은 숫자만 비교 */
+export const compSearchText = (r) => [r.compAccidentNo, r.compCarrier, r.compTrackingNo].filter(Boolean).join(' ');
 
-/** 건별 손익: 수리비(부품+공임) + 운임 − 승인 금액 */
+/** 건별 손익: 수리비(부품+공임) + 운임 − 보상 승인 금액 − 배송비 청구로 따로 받은 돈 */
 export function compLoss(r) {
   const s = suggestAmount(r);
-  const cost = s.parts + s.labor + s.freight;
-  return { ...s, cost, approved: r.compApproved || 0, loss: cost - (r.compApproved || 0) };
+  const cost = s.parts + s.labor + s.freightAll;
+  const freightBack = ['입금완료', '일부입금'].includes(r.claimStatus || '') ? (r.settledAmount || 0) : 0;
+  return { ...s, cost, approved: r.compApproved || 0, freightBack, loss: cost - (r.compApproved || 0) - freightBack };
 }
 
 /** 택배사별 합계: [{ carrier, count, pending, approvedN, rejected, declined, applied, approved, cost, loss }] */
@@ -304,10 +355,11 @@ export function compWorkbook(list) {
   const pname = (pid) => state.products.find((p) => p.id === pid);
   const rows = list.map((r) => {
     const i = compInfo(r); const l = compLoss(r); const due = compDue(r);
-    return [r.id, r.acceptDate, r.type, r.channel, pname(r.productId)?.groupId || '', r.productName, r.receiver,
-      r.compCarrier, r.compTrackingNo, r.compAccidentNo, compStatusLabel(i.status) || '신청 전', due ? `${due.due} (${due.basis} 기준)` : '',
+    const base = compDue(r, '9999-12-31'); // 기준일만 쓰려고 (남은 날 계산 없이)
+    return [r.id, r.acceptDate, r.type, r.channel, r.orderNo || '', pname(r.productId)?.groupId || '', r.productName, r.receiver, r.mobile || '',
+      r.compCarrier, r.compTrackingNo, r.compAccidentNo, compStatusLabel(i.status) || '신청 전', base ? `${base.base} (${base.basis})` : '', due ? due.due : '',
       r.compAppliedDate, r.compDocsDate, r.compAmount || 0, r.compResultDate, r.compApproved || 0,
-      l.parts + l.labor, l.freight, l.loss, compPhotosOf(r).length, r.compMemo, compPhotosOf(r).map((x) => x.link).join(' ')];
+      l.parts + l.labor, l.freightAll, l.freightBack, l.loss, compPhotosOf(r).length, r.compMemo, compPhotosOf(r).map((x) => x.link).join(' ')];
   });
   const stats = compStats(list).map((s) => [s.carrier, s.count, s.pending, s.approvedN, s.rejected, s.declined, s.applied, s.approved, s.cost, s.loss]);
   const byProd = new Map();
@@ -318,7 +370,7 @@ export function compWorkbook(list) {
     byProd.set(k, o);
   });
   return [
-    { name: '보상 목록', header: ['접수번호', '접수일', '구분', '마켓', '모델', '제품명', '고객', '택배사', '송장번호', '사고접수번호', '보상 상태', '신고 기한', '신청일', '서류 제출일', '청구 금액', '결과일', '승인 금액', '수리비(부품+공임)', '운임', '손실(수리비+운임−승인)', '사진', '메모', '사진 링크'], rows },
+    { name: '보상 목록', header: ['접수번호', '접수일', '구분', '마켓', '주문번호', '모델', '제품명', '고객', '연락처', '택배사', '송장번호', '사고접수번호', '보상 상태', '기한 기준일', '신고 기한', '신청일', '서류 제출일', '청구 금액', '결과일', '승인 금액', '수리비(부품+공임)', '운임', '운임 따로 받은 돈', '손실(수리비+운임−승인−운임 받은 돈)', '사진', '메모', '사진 링크'], rows },
     { name: '택배사별', header: ['택배사', '건수', '진행 중', '승인', '반려', '보상 안 함', '청구 금액', '승인 금액', '수리비+운임', '손실'], rows: stats },
     { name: '제품별 파손', header: ['모델', '파손 건수', '승인 금액', '손실'], rows: [...byProd.values()].sort((a, b) => b[1] - a[1]) },
   ];

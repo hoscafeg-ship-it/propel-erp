@@ -6,7 +6,7 @@ import { newProductLink } from '../components/newProduct.js';
 import { escapeHtml, fmtNumber, formatPhone, dateString } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
 import { openModal, toast, confirmDialog } from '../components/modal.js';
-import { warehouseOptions, codeOptions } from '../components/formParts.js';
+import { warehouseOptions, codeOptions, kindChip } from '../components/formParts.js';
 import {
   loadRma, createRma, updateRmaInfo, receiveRma, shipExchange, completeRma, cancelRma, rmaDays, isPreShipped,
   RMA_TYPES, OPEN_STATUSES, defaultHandler, previewRmaImport, applyRmaImport, exportRmaSheets,
@@ -21,16 +21,30 @@ import { askReason } from '../components/unitActions.js';
 import { mountFreightBox, claimChip } from '../components/rmaFreight.js';
 import { printFreightReport } from '../components/freightReport.js';
 import { loadFreight, freightOf, freightSummary, isClaimTarget, claimStatus, markClaimed, claimWorkbook, CLAIM_STATUSES } from '../services/freightService.js';
-import { compInfo, compStatusOf, compPhotosOf, compLoss, compStats, compWorkbook, isCompRow } from '../services/compensationService.js';
+import { compInfo, compStatusOf, compPhotosOf, compLoss, compStats, compWorkbook, isCompRow, compHold, compSearchText } from '../services/compensationService.js';
+
+/** 내용 저장. 파손 건의 사유를 바꿔 보상 보류가 풀리면 한 번 확인 */
+async function saveInfo(rma, edited) {
+  if (edited.reasonCode && edited.reasonCode !== rma.reasonCode && compHold(rma)) {
+    const ok = await confirmDialog(`이 건은 파손이라 택배사 보상을 신청하기 전에는 수리·폐기·정상 입고를 막아 두었습니다.\n사유를 "${codeName('RETURN_REASON', edited.reasonCode)}"(으)로 바꾸면 이 보류가 풀리고 택배사 보상 목록에서도 빠집니다. 바꾼 기록은 이력에 남습니다.\n\n고객 사유를 잘못 적은 경우에만 바꾸세요. 보상을 받지 않을 거면 사유는 두고 "보상 안 함"을 고르세요.`, { title: '파손 사유 바꾸기', confirmLabel: '사유 바꾸기', danger: true });
+    if (!ok) { const e = new Error('그만뒀습니다.'); e.code = 'cancelled'; throw e; }
+    edited = { ...edited, releaseHold: true };
+  }
+  return updateRmaInfo(rma, edited);
+}
 import { compBlockHtml, bindCompBlock } from '../components/compForm.js';
+import { loadUnits, phaseLabel } from '../services/unitService.js';
 import { loadRepairs } from '../services/repairService.js';
 import { loadInspections } from '../services/rmaService.js';
 
-const TABS = [['open', '진행 중'], ['입고대기', '입고대기'], ['pre', '선발송·입고 대기'], ['입고완료', '입고완료'], ['처리완료', '처리완료'], ['취소', '취소'], ['all', '전체'], ['comp', '택배사 보상'], ['freight', '배송비 청구']];
-const f = { tab: 'open', company: '', type: '', reason: '', q: '', from: '', to: '', claim: '' };
+const TABS = [['open', '진행 중'], ['입고대기', '회수·입고 대기'], ['pre', '선발송·입고 대기'], ['입고완료', '입고 완료'], ['처리완료', '처리 완료'], ['취소', '접수 취소'], ['all', '전체'], ['comp', '택배사 보상'], ['freight', '배송비 청구']];
+const f = { tab: 'open', company: '', type: '', reason: '', q: '', from: '', to: '', claim: '', dateBy: 'acceptDate' };
+// 택배사 보상 탭의 기간 기준 (월 보고: "이번 달에 결과 받은 건" 등)
+const DATE_BY = [['acceptDate', '접수일'], ['compAppliedDate', '보상 신청일'], ['compResultDate', '보상 결과 받은 날']];
 const won = (n) => `${fmtNumber(n || 0)}원`;
 let page = 1; let unsubscribe = null;
 const picked = new Set(); // 라벨 인쇄할 건
+const allPicked = () => { const l = filtered(); return l.length > 0 && l.every((r) => picked.has(r.id)); };
 
 /** 용지 고르고 라벨 인쇄 */
 // 라벨은 물건 라벨(A4 한 장 = 한 건, QR·바코드) 하나로 통일. 찍으면 물건 추적 화면에서 전체 흐름이 열림
@@ -39,9 +53,16 @@ async function openPrint(list) {
   try { await printLabelsFor(list.map((r) => r.id)); } catch (e) { toast(e.message, 'error'); }
 }
 const model = (pid) => state.products.find((p) => p.id === pid)?.groupId || '';
-const STATUS_CLASS = { 입고대기: 'warn', 입고완료: 'info', 처리완료: 'ok', 보상신청: 'danger', 보상완료: 'ok', 보상반려: 'mute', 보상부분승인: 'ok', 취소: 'mute' };
+// 색은 화면에 보이는 상태 이름으로만 (같은 "회수·입고 대기"는 늘 노랑). 파손·보상 강조는 보상 칩이 맡음
+const STATUS_CLASS = { 입고대기: 'warn', 입고완료: 'info', 처리완료: 'ok', 보상신청: 'warn', 보상완료: 'info', 보상반려: 'info', 보상부분승인: 'info', 취소: 'mute' };
 const compChip = (r) => { const c = compInfo(r); return c.target && c.label && r.status !== '취소' ? `<div><span class="chip ${c.level}" title="택배사 보상">${escapeHtml(c.label)}</span></div>` : ''; };
-const statusChip = (r) => `<span class="chip ${STATUS_CLASS[r.status] || 'mute'}">${escapeHtml(r.status)}</span>${isPreShipped(r) ? ' <span class="chip danger">선발송</span>' : ''}`;
+// 화면에 보이는 상태 이름은 물건 추적 보드와 같게 (시트 안 값 "입고대기·보상신청"은 그대로 두고 이름만)
+const STATUS_NAME = { 입고대기: '회수·입고 대기', 보상신청: '회수·입고 대기', 입고완료: '입고 완료', 처리완료: '처리 완료', 취소: '접수 취소', 보상완료: '입고 완료', 보상반려: '입고 완료', 보상부분승인: '입고 완료' };
+let unitIndex = null; // 물건 추적의 지금 단계 (입고 완료 뒤 검수 대기·수리 대기 등을 같이 보여 줌)
+const phaseOf = (r) => { const u = unitIndex?.get(r.id); return u && r.status === '입고완료' && !['done'].includes(u.phase) ? phaseLabel(u.phase) : ''; };
+// 한 건에 상태 칩 하나: 입고 뒤에는 물건 추적의 지금 단계(검수 대기·수리 대기 …)를, 그 전·끝난 뒤에는 반품 상태를
+const PHASE_CLASS = { inspect: 'warn', repairwait: 'warn', repair: 'info', ready: 'ok' };
+const statusChip = (r) => { const ph = phaseOf(r); const k = unitIndex?.get(r.id)?.phase; return `${ph ? `<span class="chip ${PHASE_CLASS[k] || 'info'}">${escapeHtml(ph)}</span>` : `<span class="chip ${STATUS_CLASS[r.status] || 'mute'}">${escapeHtml(STATUS_NAME[r.status] || r.status)}</span>`}${isPreShipped(r) ? ' <span class="chip danger">선발송</span>' : ''}`; };
 const handlers = () => [...new Set((state.rma || []).map((r) => r.handler).filter(Boolean))].sort();
 const channels = () => [...new Set(['쿠팡', '스마트스토어', '네이버페이', '지마켓', '옥션', '11번가', '인터파크', '롯데온', '자사몰', ...(state.rma || []).map((r) => r.channel).filter(Boolean)])];
 
@@ -58,11 +79,13 @@ function filtered() {
     if (f.company && r.companyCode !== f.company) return false;
     if (f.type && r.type !== f.type) return false;
     if (f.reason && r.reasonCode !== f.reason) return false;
-    if (f.from && r.acceptDate < f.from) return false;
-    if (f.to && r.acceptDate > f.to) return false;
+    const when = f.tab === 'comp' ? (r[f.dateBy] || '') : r.acceptDate;
+    if (f.from && (!when || when < f.from)) return false;
+    if (f.to && (!when || when > f.to)) return false;
     if (!t) return true;
-    return [r.id, r.receiver, r.orderNo, r.productName, model(r.productId), r.handler, r.reason, r.progress, r.channel].some((v) => String(v || '').toLowerCase().includes(t))
-      || (digits.length >= 4 && String(r.mobile).replace(/\D/g, '').includes(digits));
+    return [r.id, r.receiver, r.orderNo, r.productName, model(r.productId), r.handler, r.reason, r.progress, r.channel, compSearchText(r)].some((v) => String(v || '').toLowerCase().includes(t))
+      || (digits.length >= 4 && String(r.mobile).replace(/\D/g, '').includes(digits))
+      || (digits.length >= 6 && String(r.compTrackingNo || '').replace(/\D/g, '').includes(digits)); // 송장번호 (하이픈·띄어쓰기 무시)
   }).sort((a, b) => (b.acceptDate + b.id).localeCompare(a.acceptDate + a.id));
 }
 
@@ -183,22 +206,25 @@ function openDetail(r) {
     actions: [{ label: '닫기' }, { label: '불량 발주 추가', onClick: () => { location.hash = `#/defects?rma=${encodeURIComponent(r.id)}`; } }, {
       label: '내용 저장', variant: 'primary', submit: true,
       // 배송비 칸에서 저장하면 버전이 바뀌므로 항상 최신 건으로
-      async onClick({ body }) { await updateRmaInfo(latest(r), readForm(body.querySelector('.form-grid'))); toast('저장했습니다.', 'success'); return true; },
+      async onClick({ body }) { try { await saveInfo(latest(r), readForm(body.querySelector('.form-grid'))); } catch (e) { if (e.code === 'cancelled') return false; if (e.code === 'conflict') { await reopenFresh(m, r); return false; } throw e; } toast('저장했습니다.', 'success'); return true; },
     }],
   });
   bindProductHint(m.body); bindReasonEn(m.body);
   mountFreightBox(m.body.querySelector('[data-freight]'), r.id);
   // 보상 칸에서 저장하면 상세를 새 상태로 다시 엶
+  let busy = false;
   bindCompBlock(m.body, { onChanged: (saved) => { m.close(); setTimeout(() => openDetail(saved || latest(r)), 0); } });
   m.body.addEventListener('click', async (e) => {
     const a = e.target.closest('[data-txn]'); if (a) { e.preventDefault(); openTxnDetail(a.dataset.txn); return; }
     const b = e.target.closest('[data-act]'); if (!b) return;
     const act = b.dataset.act;
+    if (busy) return; // 두 번 누름 막기 (두 번째가 "다른 사용자가 먼저 바꿨습니다"로 나오지 않게)
+    busy = true; m.body.querySelectorAll('[data-act]').forEach((x) => { x.disabled = true; });
     try {
       // 처리 전에 고친 칸이 있으면 먼저 저장
       const edited = readForm(m.body.querySelector('.form-grid'));
       const changed = Object.keys(edited).some((k) => String(edited[k]) !== String(r[k] ?? (k === 'handler' ? defaultHandler() : '')));
-      let cur = changed ? await updateRmaInfo(latest(r), edited) : latest(r);
+      let cur = changed ? await saveInfo(latest(r), edited) : latest(r);
       if (act === 'label') { setTimeout(() => openPrint([state.rma.find((x) => x.id === cur.id) || cur]), 0); return; }
       if (act === 'undoDone') {
         const why = await askReason(`처리완료 되돌리기 · ${cur.id}`, '다시 진행 중 목록으로 돌아갑니다 (입고했으면 입고완료, 아니면 입고대기).');
@@ -235,8 +261,18 @@ function openDetail(r) {
       if (act === 'cancel') { if (!(await confirmDialog('이 접수를 취소할까요?', { confirmLabel: '접수 취소', danger: true }))) return; cur = await cancelRma(cur, ''); }
       toast(`${cur.id}: ${cur.status}`, 'success');
       m.close();
-    } catch (err) { m.setError(err.message); }
+    } catch (err) {
+      if (err.code === 'conflict') { await reopenFresh(m, r); return; }
+      m.setError(err.message);
+    } finally { busy = false; m.body.querySelectorAll('[data-act]').forEach((x) => { x.disabled = false; }); }
   });
+}
+/** 다른 사람이 먼저 바꿔서 막혔을 때: 최신 내용을 읽어 상세를 다시 엶 (새로고침하지 않아도 되게) */
+async function reopenFresh(m, r) {
+  try { await loadRma(true); } catch { /* 그래도 다시 엶 */ }
+  m.close();
+  toast(`${r.id}: 그사이 다른 사람이 이 건을 바꿨습니다. 최신 내용으로 다시 열었으니 확인하고 다시 눌러 주세요.`, 'info');
+  setTimeout(() => openDetail(latest(r)), 0);
 }
 
 function openReceive(r) {
@@ -247,7 +283,8 @@ function openReceive(r) {
         <label class="field"><span>제품 (모델코드)</span><input class="input" name="model" value="${escapeHtml(model(r.productId))}" placeholder="재고에 연결할 모델"><span class="hint" data-hint></span></label>
         <label class="field"><span>입고일</span><input class="input" type="date" name="date" value="${dateString()}"></label>
         <label class="field"><span>창고</span><select class="input" name="wh">${warehouseOptions()}</select></label>
-        <label class="field"><span>물건 상태</span><select class="input" name="condition"><option value="정상">정상 → 바로 일반재고로</option><option value="불량">불량 → 검수 대기로 (재고에 안 넣음)</option></select></label>
+        <label class="field"><span>물건 상태</span><select class="input" name="condition">${compHold(r) ? '' : '<option value="정상">정상 → 바로 일반재고로</option>'}<option value="불량">불량 → 검수 대기로 (재고에 안 넣음)</option></select></label>
+        ${compHold(r) ? '<p class="notice warn full" style="margin:0">파손 건이라 택배사 보상을 신청(또는 "보상 안 함")하기 전에는 불량(검수 대기)으로만 입고합니다.</p>' : ''}
         <label class="field full"><span>증상 (불량일 때)</span><input class="input" name="symptom" maxlength="200"></label>
       </div>`,
     actions: [{ label: '취소' }, {
@@ -333,8 +370,8 @@ export default {
     if (params?.get('tab') && TABS.some(([k]) => k === params.get('tab'))) { f.tab = params.get('tab'); page = 1; }
     el.innerHTML = `
       <div class="page-head"><div><h2>반품/교환</h2><p>상호별 반품·교환·AS 건을 회사 리스트와 같은 칸으로 관리합니다.</p></div><span class="spacer"></span>
-        <button class="btn" data-import>리스트 가져오기</button><button class="btn" data-export>엑셀 내보내기</button>
-        <button class="btn" data-new>직접 접수</button><button class="btn primary" data-find>주문 찾아 접수</button></div>
+        <div class="head-actions"><button class="btn" data-import>리스트 가져오기</button><button class="btn" data-export>엑셀 내보내기</button><button class="btn" type="button" data-print title="목록 왼쪽 칸에서 고른 건의 물건 라벨(A4 한 장 = 한 개)">라벨 인쇄</button>
+        <button class="btn" data-new>직접 접수</button><button class="btn primary" data-find>주문 찾아 접수</button></div></div>
       <div class="kpis" data-kpis></div>
       <div class="card">
         <div class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}">${l}</button>`).join('')}</div>
@@ -343,11 +380,10 @@ export default {
           <select class="input" name="company">${codeOptions('COMPANY', f.company, { allLabel: '전체 상호' })}</select>
           <select class="input" name="type"><option value="">전체 구분</option>${RMA_TYPES.map((t) => `<option ${t === f.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
           <select class="input" name="reason">${codeOptions('RETURN_REASON', f.reason, { allLabel: '전체 사유' })}</select>
-          <button class="btn sm" type="button" data-pickall title="지금 목록(검색·탭 조건) 모두 고르기">모두 선택</button><button class="btn sm" type="button" data-picknone>모두 해제</button>
-          <button class="btn" type="button" data-print>라벨 인쇄</button>
           <select class="input" name="claim" data-freight-only hidden><option value="">전체 청구 상태</option>${CLAIM_STATUSES.map((x) => `<option ${x === f.claim ? 'selected' : ''}>${x}</option>`).join('')}</select>
           <button class="btn" type="button" data-claimmark data-freight-only hidden>고른 건 청구함으로</button>
           <button class="btn" type="button" data-pdf data-freight-only hidden title="인쇄 창에서 'PDF로 저장'을 고르세요">PDF로 저장</button>
+          <select class="input" name="dateBy" data-comp-only hidden style="width:auto" aria-label="기간 기준">${DATE_BY.map(([k, l]) => `<option value="${k}" ${k === f.dateBy ? 'selected' : ''}>${l} 기준</option>`).join('')}</select>
           <input class="input" type="date" name="from" value="${f.from}" style="width:auto" aria-label="접수일 부터"><input class="input" type="date" name="to" value="${f.to}" style="width:auto" aria-label="접수일 까지">
         </div>
         <div data-table><div class="loading"><div class="spinner"></div></div></div>
@@ -358,12 +394,13 @@ export default {
       const cnt = (fn) => all.filter(fn).length;
       const month = dateString().slice(0, 7);
       el.querySelector('[data-kpis]').innerHTML = `
-        <div class="card kpi"><div class="label">입고대기</div><div class="value num">${fmtNumber(cnt((r) => r.status === '입고대기'))}</div><div class="sub">회수접수 ${fmtNumber(cnt((r) => r.status === '입고대기' && r.pickupDate))}건</div></div>
+        <div class="card kpi"><div class="label">회수·입고 대기</div><div class="value num">${fmtNumber(cnt((r) => r.status === '입고대기'))}</div><div class="sub">회수접수 ${fmtNumber(cnt((r) => r.status === '입고대기' && r.pickupDate))}건</div></div>
         <div class="card kpi ${cnt(isPreShipped) ? 'alert' : ''}"><div class="label">선발송 · 입고 대기</div><div class="value num">${fmtNumber(cnt(isPreShipped))}</div></div>
-        <div class="card kpi"><div class="label">입고완료 (처리 전)</div><div class="value num">${fmtNumber(cnt((r) => r.status === '입고완료'))}</div></div>
+        <div class="card kpi"><div class="label">입고 완료 (처리 전)</div><div class="value num">${fmtNumber(cnt((r) => r.status === '입고완료'))}</div></div>
         <div class="card kpi"><div class="label">이번 달 접수</div><div class="value num">${fmtNumber(cnt((r) => r.acceptDate.startsWith(month)))}</div></div>`;
       el.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === f.tab)));
       el.querySelectorAll('[data-freight-only]').forEach((x) => { x.hidden = f.tab !== 'freight'; });
+      el.querySelectorAll('[data-comp-only]').forEach((x) => { x.hidden = f.tab !== 'comp'; });
       el.querySelector('[data-export]').textContent = f.tab === 'freight' ? '청구 목록 엑셀' : f.tab === 'comp' ? '보상 목록 엑셀' : '엑셀 내보내기';
       if (f.tab === 'freight') { drawFreight(); return; }
       if (f.tab === 'comp') { drawComp(); return; }
@@ -371,10 +408,11 @@ export default {
         rows: filtered(), page, pageSize: 50, onPage: (n) => { page = n; draw(); }, rowClass: () => 'clickable',
         empty: f.tab === 'open' ? '<strong>진행 중인 건이 없습니다</strong>"주문 찾아 접수" 또는 "직접 접수"로 시작하세요. 예전 리스트는 "리스트 가져오기"로 옮길 수 있습니다.' : '<strong>해당하는 건이 없습니다</strong>',
         columns: [
-          { label: '', html: (r) => `<input type="checkbox" data-pick="${escapeHtml(r.id)}" ${picked.has(r.id) ? 'checked' : ''} aria-label="라벨 인쇄할 건 고르기">` },
-          { label: '접수일', html: (r) => `<span class="td-sub" style="white-space:nowrap">${escapeHtml(r.acceptDate)}</span>${OPEN_STATUSES.includes(r.status) ? `<div class="td-sub">${rmaDays(r)}일째</div>` : ''}<button hidden data-open="${escapeHtml(r.id)}"></button>` },
+          { label: '', headHtml: `<input type="checkbox" data-pickhead ${allPicked() ? 'checked' : ''} aria-label="지금 목록 모두 고르기" title="지금 목록 모두 고르기">`, html: (r) => `<input type="checkbox" data-pick="${escapeHtml(r.id)}" ${picked.has(r.id) ? 'checked' : ''} aria-label="라벨 인쇄할 건 고르기">` },
+          // 첫 칸은 라벨 번호 (손에 든 라벨로 줄을 찾게), 접수일은 아래 작게
+          { label: '라벨 · 접수일', html: (r) => `<span class="td-main" style="white-space:nowrap">${escapeHtml(r.id)}</span><div class="td-sub" style="white-space:nowrap">${escapeHtml(r.acceptDate)}${OPEN_STATUSES.includes(r.status) ? ` · ${rmaDays(r)}일째` : ''}</div><button hidden data-open="${escapeHtml(r.id)}"></button>` },
           { label: '상호', html: (r) => `<span class="chip info">${escapeHtml(codeName('COMPANY', r.companyCode))}</span>` },
-          { label: '구분', html: (r) => `<span class="chip ${r.type === '교환' ? 'acc' : r.type === '반품' ? 'mute' : 'warn'}">${escapeHtml(r.type)}</span>` },
+          { label: '구분', html: (r) => kindChip(r.type) },
           { label: '마켓', html: (r) => `<span class="td-sub">${escapeHtml(r.channel)}</span>` },
           { label: '제품명', html: (r) => `<span style="white-space:normal;display:inline-block;max-width:220px">${escapeHtml(r.productName)}</span>` },
           { label: '수령인 · 연락처', html: (r) => `${escapeHtml(r.receiver)}<div class="td-sub">${escapeHtml(formatPhone(r.mobile))}</div>` },
@@ -402,18 +440,18 @@ export default {
       const going = rows.filter((r) => ['신청', '서류제출'].includes(st(r)));
       const got = rows.filter((r) => ['승인', '부분승인'].includes(st(r)));
       const sumOf = (list, fn) => list.reduce((a, r) => a + fn(r), 0);
-      const loss = sumOf(rows.filter((r) => st(r) && st(r) !== '안함'), (r) => compLoss(r).loss);
+      const loss = sumOf(rows, (r) => compLoss(r).loss); // 아래 택배사별 표와 같은 기준 (보상 안 함·신청 전 건 포함)
       el.querySelector('[data-kpis]').innerHTML = `
         <div class="card kpi ${urgent ? 'alert' : ''}"><div class="label">신청 전 (파손)</div><div class="value num">${fmtNumber(before.length)}건</div><div class="sub">${urgent ? `<span class="diff-neg">기한 3일 이내·지남 ${fmtNumber(urgent)}</span>` : '고객 수령 후 14일 안에 신고'}</div></div>
         <div class="card kpi"><div class="label">진행 중 (신청·서류)</div><div class="value num">${fmtNumber(going.length)}건</div><div class="sub">청구 ${won(sumOf(going, (r) => r.compAmount || 0))}</div></div>
         <div class="card kpi"><div class="label">승인 받음</div><div class="value num">${won(sumOf(got, (r) => r.compApproved || 0))}</div><div class="sub">승인 ${fmtNumber(got.length)} · 반려 ${fmtNumber(rows.filter((r) => st(r) === '반려').length)} · 보상 안 함 ${fmtNumber(rows.filter((r) => st(r) === '안함').length)}</div></div>
-        <div class="card kpi"><div class="label">파손 손실 (수리비+운임−승인)</div><div class="value num ${loss > 0 ? 'diff-neg' : ''}">${won(loss)}</div><div class="sub">보상을 신청한 건 기준</div></div>`;
+        <div class="card kpi"><div class="label">파손 손실 (수리비+운임−승인)</div><div class="value num ${loss > 0 ? 'diff-neg' : ''}">${won(loss)}</div><div class="sub">지금 목록 전체 (보상 안 함·신청 전 포함)</div></div>`;
       box.innerHTML = '<div data-comp-list></div><div data-comp-stats style="margin-top:14px"></div>';
       renderTable(box.querySelector('[data-comp-list]'), {
         rows, page, pageSize: 50, onPage: (n) => { page = n; draw(); }, rowClass: () => 'clickable',
         empty: '<strong>택배사 보상 건이 없습니다</strong>사유가 "파손"인 접수와 보상을 신청한 건이 여기에 모입니다.',
         columns: [
-          { label: '', html: (r) => `<input type="checkbox" data-pick="${escapeHtml(r.id)}" ${picked.has(r.id) ? 'checked' : ''} aria-label="고르기">` },
+          { label: '', headHtml: `<input type="checkbox" data-pickhead ${allPicked() ? 'checked' : ''} aria-label="지금 목록 모두 고르기" title="지금 목록 모두 고르기">`, html: (r) => `<input type="checkbox" data-pick="${escapeHtml(r.id)}" ${picked.has(r.id) ? 'checked' : ''} aria-label="고르기">` },
           { label: '접수', html: (r) => `<span class="td-main">${escapeHtml(r.id)}</span><div class="td-sub">${escapeHtml(r.acceptDate)} · ${escapeHtml(r.type)}</div><button hidden data-open="${escapeHtml(r.id)}"></button>` },
           { label: '제품 · 고객', html: (r) => `<span style="white-space:normal;display:inline-block;max-width:200px">${escapeHtml(model(r.productId) || r.productName)}</span><div class="td-sub">${escapeHtml(r.receiver)} · ${escapeHtml(r.status)}</div>` },
           { label: '택배사 · 사고번호', html: (r) => (r.compCarrier ? `${escapeHtml(r.compCarrier)}<div class="td-sub">${escapeHtml([r.compAccidentNo && `사고 ${r.compAccidentNo}`, r.compTrackingNo && `송장 ${r.compTrackingNo}`].filter(Boolean).join(' · '))}</div>` : '<span class="td-sub">–</span>') },
@@ -445,9 +483,9 @@ export default {
         rows, page, pageSize: 50, onPage: (n) => { page = n; draw(); }, rowClass: () => 'clickable',
         empty: '<strong>배송비 청구할 건이 없습니다</strong>사유가 불량·파손·기타인 건과 운임을 입력한 건이 여기에 모입니다. 건을 열어 "배송비 · 청구"에서 운임과 영수증을 넣으세요.',
         columns: [
-          { label: '', html: (r) => `<input type="checkbox" data-pick="${escapeHtml(r.id)}" ${picked.has(r.id) ? 'checked' : ''} aria-label="고르기">` },
+          { label: '', headHtml: `<input type="checkbox" data-pickhead ${allPicked() ? 'checked' : ''} aria-label="지금 목록 모두 고르기" title="지금 목록 모두 고르기">`, html: (r) => `<input type="checkbox" data-pick="${escapeHtml(r.id)}" ${picked.has(r.id) ? 'checked' : ''} aria-label="고르기">` },
           { label: '접수', html: (r) => `<span class="td-main">${escapeHtml(r.id)}</span><div class="td-sub">${escapeHtml(r.acceptDate)}</div><button hidden data-open="${escapeHtml(r.id)}"></button>` },
-          { label: '상호 · 구분', html: (r) => `<span class="chip info">${escapeHtml(codeName('COMPANY', r.companyCode))}</span> <span class="chip ${r.type === '교환' ? 'acc' : 'mute'}">${escapeHtml(r.type)}</span>` },
+          { label: '상호 · 구분', html: (r) => `<span class="chip info">${escapeHtml(codeName('COMPANY', r.companyCode))}</span> ${kindChip(r.type)}` },
           { label: '제품 · 사유', html: (r) => `<span style="white-space:normal;display:inline-block;max-width:200px">${escapeHtml(r.productName)}</span><div class="td-sub">${escapeHtml(codeName('RETURN_REASON', r.reasonCode))}</div>` },
           { label: '운임', html: (r) => { const s = freightSummary(r); return `${s.lines.map((l) => `${escapeHtml(l.kind)} ${fmtNumber(l.amount)}`).join(' · ') || '<span class="td-sub">미입력</span>'}${s.missingKinds.length ? `<div class="td-sub diff-neg">${escapeHtml(s.missingKinds.join('·'))} 미입력</div>` : ''}`; } },
           { label: '합계', align: 'r', html: (r) => `<strong class="num">${fmtNumber(freightSummary(r).total)}</strong>` },
@@ -458,10 +496,14 @@ export default {
       });
     };
     draw();
+    loadUnits().then((c) => { unitIndex = c.index; if (el.isConnected) draw(); }).catch(() => { /* 단계 표시 없이 */ });
     el.querySelector('[data-claimmark]').addEventListener('click', async (e) => {
       const list = state.rma.filter((r) => picked.has(r.id));
       if (!list.length) { toast('청구할 건을 목록에서 체크해 주세요.', 'error'); return; }
       const total = list.reduce((a, r) => a + (r.claimAmount || freightSummary(r).total), 0);
+      // 택배사 보상도 신청한 건: 보상 청구에 운임을 넣었으면 같은 운임을 두 번 청구하게 됨
+      const both = list.filter((r) => ['신청', '서류제출', '승인', '부분승인'].includes(compStatusOf(r)));
+      if (both.length && !(await confirmDialog(`${both.map((r) => r.id).join(', ')}은(는) 택배사 보상도 신청한 건입니다.\n보상 청구 금액에 운임을 넣었다면 배송비를 따로 청구하지 마세요 (같은 운임 두 번 청구). 그래도 청구함으로 바꿀까요?`, { title: '운임 두 번 청구 확인', confirmLabel: '그래도 청구함' }))) return;
       if (!(await confirmDialog(`${list.length}건 (${won(total)})을 오늘 날짜로 "청구함"으로 바꿀까요?\n청구처가 빈 건은 사유에 따라 제조사(불량)·택배사(파손)로 채웁니다.`, { confirmLabel: '청구함으로' }))) return;
       e.target.disabled = true;
       const res = await markClaimed(list.map((r) => ({ ...r, claimTo: r.claimTo || (r.reasonCode === 'RR05' ? '택배사' : r.reasonCode === 'RR02' ? '제조사' : '') })));
@@ -500,8 +542,7 @@ export default {
     });
     const printBtn = el.querySelector('[data-print]');
     const paintPick = () => { printBtn.textContent = picked.size ? `라벨 인쇄 (${picked.size})` : '라벨 인쇄'; };
-    el.querySelector('[data-pickall]').addEventListener('click', () => { filtered().forEach((r) => picked.add(r.id)); paintPick(); draw(); });
-    el.querySelector('[data-picknone]').addEventListener('click', () => { picked.clear(); paintPick(); draw(); });
+    el.querySelector('[data-table]').addEventListener('change', (e) => { if (!e.target.closest('[data-pickhead]')) return; filtered().forEach((r) => (e.target.checked ? picked.add(r.id) : picked.delete(r.id))); paintPick(); draw(); });
     printBtn.addEventListener('click', () => {
       const list = state.rma.filter((r) => picked.has(r.id));
       if (!list.length) { toast('인쇄할 건을 목록에서 체크해 주세요.', 'error'); return; }
@@ -514,6 +555,7 @@ export default {
       if (r) { e.preventDefault(); openDetail(r); }
     });
     el.querySelector('[data-table]').addEventListener('click', (e) => {
+      if (e.target.closest('[data-pickhead]')) return;
       const cb = e.target.closest('[data-pick]');
       if (cb) { if (cb.checked) picked.add(cb.dataset.pick); else picked.delete(cb.dataset.pick); paintPick(); return; }
       const tr = e.target.closest('tbody tr'); if (!tr) return;

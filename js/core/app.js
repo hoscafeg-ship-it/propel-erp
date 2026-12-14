@@ -204,7 +204,8 @@ function mountMobile() {
   stopRouter();
   document.body.classList.add('mobile-mode');
   unmountMobile = renderMobile(root, {
-    onPc: () => { localStorage.setItem(VIEW_KEY, 'pc'); mountPc(); },
+    // remember:false = 물건 카드에서 "PC 화면에서 자세히"로 잠깐 넘어갈 때 (다음에 열면 다시 휴대폰 화면)
+    onPc: ({ remember = true } = {}) => { if (remember) localStorage.setItem(VIEW_KEY, 'pc'); mountPc(); },
     onSignOut: logout,
   });
 }

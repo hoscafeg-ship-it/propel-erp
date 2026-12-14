@@ -142,7 +142,7 @@ export default {
     el.innerHTML = `
       <div class="page-head"><div><h2>제품사전</h2><p>마켓마다 다른 주문 상품명을 모델코드 하나로 연결합니다. 모델을 누르면 저장된 상품명이 모두 보입니다.</p></div><span class="spacer"></span>
         <label class="btn" style="cursor:pointer">product_map.js 가져오기<input type="file" accept=".js,.json,.txt" data-import hidden></label>
-        <button class="btn" data-csv>엑셀 다운로드</button><button class="btn" data-mapjs title="상품명 사전 편집기에서 다시 쓸 수 있는 형식">product_map.js 내보내기</button><button class="btn primary" data-bulk>일괄 등록</button></div>
+        <button class="btn" data-csv>엑셀 내보내기</button><button class="btn" data-mapjs title="상품명 사전 편집기에서 다시 쓸 수 있는 형식">product_map.js 내보내기</button><button class="btn primary" data-bulk>일괄 등록</button></div>
       <div class="kpis" data-kpis></div>
       <div class="card"><div class="card-head"><h3>매칭 시험</h3></div><div class="card-body">
         <input class="input" data-test placeholder="주문서 상품명이나 모델코드를 넣으면 어떤 제품으로 찾는지 바로 보여 줍니다">

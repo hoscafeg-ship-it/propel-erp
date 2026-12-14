@@ -5,6 +5,8 @@ import { loadUnits, productOf, daysSince } from './unitService.js';
 import { isPreShipped } from './rmaService.js';
 import { stageOf, OPEN as REPAIR_OPEN } from './repairService.js';
 import { compPhotosOf } from './compensationService.js';
+import { lastContact } from './contactService.js';
+const contacted = (t) => { const d = lastContact(t); return d ? ` · 마지막 연락 ${d.slice(5)}` : ' · 연락 기록 없음'; };
 
 export const LEVELS = [['danger', '급함'], ['warn', '처리 대기'], ['info', '참고']];
 const RANK = { danger: 0, warn: 1, info: 2 };
@@ -39,14 +41,14 @@ export async function workItems({ force = false } = {}) {
     if (u.phase === 'rented') {
       const r = u.rentals.find((x) => x.status === '대여중');
       if (!r?.dueDate) return;
-      if (r.dueDate < today) out.push({ ...base, level: 'danger', label: '반납 지남', who: r.renter || '', sub: `반납 예정 ${r.dueDate} · ${dayGap(r.dueDate, today)}일 지남`, days: dayGap(r.dueDate, today) });
+      if (r.dueDate < today) out.push({ ...base, level: 'danger', label: '반납 지남 · 고객 연락', who: r.renter || '', sub: `반납 예정 ${r.dueDate} · ${dayGap(r.dueDate, today)}일 지남${contacted(r.memo)}`, days: dayGap(r.dueDate, today) });
       else if (r.dueDate <= tomorrow) out.push({ ...base, level: 'info', label: r.dueDate === today ? '오늘 반납 예정' : '내일 반납 예정', who: r.renter || '', sub: `반납 예정 ${r.dueDate}`, days: 0 });
       return;
     }
     const who = u.rma?.receiver || '';
     if (u.phase === 'pickup') {
       const pre = u.rma && isPreShipped(u.rma);
-      out.push({ ...base, level: pre ? 'danger' : 'warn', label: pre ? '교환품 먼저 보냄 · 회수 대기' : '회수·입고 대기', who, sub: `${u.status}${base.days ? ` · ${base.days}일째` : ''}` });
+      out.push({ ...base, level: pre ? 'danger' : 'warn', label: pre ? '교환품 먼저 보냄 · 회수 독촉' : '회수·입고 대기', who, sub: `${u.status}${base.days ? ` · ${base.days}일째` : ''}${pre ? contacted(u.rma?.progress) : ''}` });
       return;
     }
     if (u.phase === 'inspect') {
@@ -64,7 +66,15 @@ export async function workItems({ force = false } = {}) {
       out.push({ ...base, level, label, who, sub: `${s?.symptom || ''}${base.days ? `${s?.symptom ? ' · ' : ''}${base.days}일째` : ''}` });
     }
   });
-  return out.sort((a, b) => RANK[a.level] - RANK[b.level] || b.days - a.days || String(a.id).localeCompare(String(b.id)));
+  // 같은 물건은 한 줄로: 지금 먼저 할 일(급한 것)을 앞에, 나머지는 "이어서"로
+  const one = new Map();
+  out.forEach((it) => {
+    const m = one.get(it.id);
+    if (!m) { one.set(it.id, it); return; }
+    const [first, then] = RANK[it.level] < RANK[m.level] ? [it, m] : [m, it];
+    one.set(it.id, { ...first, then: [...(first.then || []), then.label, ...(then.then || [])], sub: `${first.sub}${first.sub ? ' · ' : ''}이어서: ${then.label}`, days: Math.max(first.days || 0, then.days || 0) });
+  });
+  return [...one.values()].sort((a, b) => RANK[a.level] - RANK[b.level] || b.days - a.days || String(a.id).localeCompare(String(b.id)));
 }
 
 export const countByLevel = (items) => Object.fromEntries(LEVELS.map(([k]) => [k, items.filter((x) => x.level === k).length]));

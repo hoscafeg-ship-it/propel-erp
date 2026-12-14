@@ -4,6 +4,7 @@ import { escapeHtml, fmtNumber } from '../utils/formatter.js';
 import { toast } from '../components/modal.js';
 import { loadUnits, unitsLoadedAt, PHASES, productOf, daysSince } from '../services/unitService.js';
 import { openUnit } from '../components/unitView.js';
+import { kindChip } from '../components/formParts.js';
 
 const REFRESH_MS = 60 * 1000;
 const KIND_GROUPS = [['', '전체'], ['rma', '반품·교환'], ['AS', 'AS'], ['대여', '대여 장비'], ['asset', '리퍼·중고·전시']];
@@ -18,7 +19,7 @@ export default {
   async render(el, params) {
     el.innerHTML = `
       <div class="page-head"><div><h2>물건 추적</h2><p>반품·수리·대여·리퍼 물건이 지금 어디서 무엇을 하고 있는지 봅니다. 라벨을 찍으면 그 물건의 흐름이 열립니다.</p></div>
-        <div class="head-actions"><button class="btn primary" data-scan>카메라로 라벨 찍기</button><button class="btn" data-print disabled>라벨 인쇄</button></div></div>
+        <div class="head-actions"><button class="btn primary" data-scan>카메라로 라벨 찍기</button><button class="btn" data-print title="카드 왼쪽 위 칸에서 고른 물건의 라벨(A4 한 장 = 한 개)">라벨 인쇄</button></div></div>
       <div class="card unit-bar">
         <form data-find class="unit-find"><input class="input" name="code" placeholder="라벨 번호 (R000123, A000045, 대여 품목코드…) 입력 또는 바코드 스캐너로 찍기" autocomplete="off"><button class="btn">열기</button></form>
         <div class="seg" data-kinds>${KIND_GROUPS.map(([k, l]) => `<button type="button" data-kind="${k}" aria-pressed="${f.kind === k}">${l}</button>`).join('')}</div>
@@ -43,7 +44,7 @@ export default {
       const stay = daysSince(u.last);
       return `<div class="unit-card ${changed.has(u.id) ? 'changed' : ''} ${u.late ? 'late' : ''}" data-open="${escapeHtml(u.id)}">
         <div class="uc-top"><label class="uc-pick" title="라벨 인쇄할 물건 고르기"><input type="checkbox" data-pick="${escapeHtml(u.id)}" ${picked.has(u.id) ? 'checked' : ''}></label>
-          <b class="uc-id">${escapeHtml(u.id)}</b><span class="chip ${u.kind === '대여' ? 'info' : u.rma ? 'warn' : 'ok'}">${escapeHtml(u.kind)}</span>
+          <b class="uc-id">${escapeHtml(u.id)}</b>${kindChip(u.rma || u.kind === '대여' ? u.kind : '자산')}
           ${changed.has(u.id) ? '<span class="chip danger">방금 바뀜</span>' : ''}</div>
         <div class="uc-model">${escapeHtml(p?.groupId || u.item?.model || u.title || '')}</div>
         <div class="uc-status">${escapeHtml(u.status)}</div>
@@ -55,7 +56,7 @@ export default {
       if (f.kind && groupOf(u) !== f.kind) return false;
       if (!f.q) return true;
       const p = productOf(u); const q = f.q.toLowerCase();
-      return [u.id, u.status, u.title, p?.groupId, p?.name, u.rma?.receiver, u.rma?.mobile, u.rma?.orderNo, u.rma?.reason, u.item?.model, u.comp?.label, u.rma?.compAccidentNo, u.rma?.compCarrier, ...u.insps.map((x) => x.symptom)]
+      return [u.id, u.status, u.title, p?.groupId, p?.name, u.rma?.receiver, u.rma?.mobile, u.rma?.orderNo, u.rma?.reason, u.item?.model, u.comp?.label, u.rma?.compAccidentNo, u.rma?.compCarrier, u.rma?.compTrackingNo, ...u.insps.map((x) => x.symptom)]
         .some((v) => String(v || '').toLowerCase().includes(q));
     };
     const draw = () => {
@@ -68,7 +69,7 @@ export default {
         return `<section class="unit-col ph-${k}${focus === k ? ' focus' : ''}" data-col="${k}"><header><b>${label}</b><span class="num">${fmtNumber(col.length)}</span><div class="td-sub">${k === 'done' ? `최근 ${DONE_DAYS}일` : hint}</div></header>
           <div class="unit-cards">${col.slice(0, 80).map(card).join('') || '<div class="td-sub unit-empty">없음</div>'}${col.length > 80 ? `<div class="td-sub unit-empty">외 ${fmtNumber(col.length - 80)}개 · 위에서 거르세요</div>` : ''}</div></section>`;
       }).join('')}</div>`;
-      const pr = el.querySelector('[data-print]'); pr.disabled = !picked.size; pr.textContent = picked.size ? `라벨 인쇄 (${picked.size}장)` : '라벨 인쇄';
+      const pr = el.querySelector('[data-print]'); pr.textContent = picked.size ? `라벨 인쇄 (${picked.size}장)` : '라벨 인쇄';
       syncText();
     };
     const refresh = async (force) => {
@@ -109,7 +110,7 @@ export default {
     el.querySelector('[data-q]').addEventListener('input', (e) => { f.q = e.target.value.trim(); draw(); });
     el.querySelector('[data-print]').addEventListener('click', async () => {
       const list = units.filter((u) => picked.has(u.id));
-      if (!list.length) { toast('라벨을 인쇄할 물건을 카드 왼쪽 위 칸에서 고르세요.', 'error'); return; }
+      if (!list.length) { toast('라벨을 인쇄할 물건을 카드 왼쪽 위 칸에서 고르세요. 한 개면 카드를 열어 "라벨 인쇄"를 눌러도 됩니다.', 'error'); return; }
       const { printUnitLabels } = await import('../components/unitLabel.js');
       await printUnitLabels(list);
     });

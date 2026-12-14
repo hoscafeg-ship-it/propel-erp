@@ -22,6 +22,14 @@ let selWh = '';
 let unsubscribe = null;
 let forecast = null; // 소진 예상 계산 결과 (화면을 열 때마다 새로 계산)
 let holdReady = false; // 자산·대여 장비를 불러왔는지 (불러오기 전에는 "…")
+/** 지금 목록 제품 중 검수 대기·수리 중인 반품 물건 수 (재고·자산에 아직 안 잡힘) */
+function workingCount(list) {
+  if (!state.inspections || !state.repairs) return 0;
+  const ids = new Set(list.map((r) => r.p?.id).filter(Boolean));
+  const q = state.inspections.filter((x) => x.status === '대기' && x.sourceType !== '대여' && ids.has(x.productId)).length;
+  const s = state.repairs.filter((x) => ['진행', '수리완료'].includes(x.status) && x.sourceType !== '대여' && ids.has(x.productId)).length;
+  return q + s;
+}
 let hold = null; // 제품ID → 자산·대여 장비 수 (새상품 재고와 따로)
 
 const holdOf = (pid) => hold?.get(pid) || null;
@@ -155,7 +163,7 @@ export default {
     const base = baseWarehouse();
     el.innerHTML = `
       <div class="page-head"><div><h2>재고 현황</h2><p>제품별·창고별 현재고와 안전재고를 비교합니다. 새상품 재고는 거래로만 바뀌고, 자산(리퍼·중고·전시)과 대여 장비는 섞지 않고 옆 칸에 따로 보여 줍니다.</p></div><span class="spacer"></span>
-        <button class="btn primary" data-order>발주 제안</button><button class="btn" data-recalc>재고 재계산</button><button class="btn" data-csv>엑셀 다운로드</button><button class="btn" data-print>인쇄</button></div>
+        <button class="btn primary" data-order>발주 제안</button><button class="btn" data-recalc>재고 재계산</button><button class="btn" data-csv>엑셀 내보내기</button><button class="btn" data-print>인쇄</button></div>
       <div class="card">
         <div class="tabs"><button data-view="product">제품별 보기</button><button data-view="wh">창고별 보기</button></div>
         <div data-whcards></div>
@@ -218,7 +226,7 @@ export default {
         <div class="card kpi"><div class="label">새상품</div><div class="value num">${fmtNumber(fresh)}</div><div class="sub">판매·출고·발주 기준</div></div>
         <div class="card kpi"><div class="label">자산 (리퍼·중고·전시 등)</div><div class="value num">${fmtNumber(assets)}</div><div class="sub">${escapeHtml(statusEntries(byStatus).map(([k, n]) => `${codeName('ASSET_STATUS', k)} ${fmtNumber(n)}`).join(' · ') || '없음')}</div></div>
         <div class="card kpi"><div class="label">대여 장비</div><div class="value num">${fmtNumber(rental)}</div><div class="sub">${out ? `대여 중 ${fmtNumber(out)}` : '모두 회사에 있음'}</div></div>
-        <div class="card kpi hold-all"><div class="label">총 보유 (참고)</div><div class="value num">${fmtNumber(fresh + assets + rental)}</div><div class="sub">새상품 + 자산 + 대여 장비</div></div>
+        <div class="card kpi hold-all"><div class="label">총 보유 (참고)</div><div class="value num">${fmtNumber(fresh + assets + rental)}</div><div class="sub">새상품 + 자산 + 대여 장비${(() => { const n = workingCount(list); return n ? ` · <a href="#/units">검수·수리 중 ${fmtNumber(n)}개는 따로</a>` : ''; })()}</div></div>
       </div>`;
     };
     const draw = () => {
@@ -277,6 +285,8 @@ export default {
       }
     });
     unsubscribe = onStateChange(draw);
+    // 창고에 있지만 아직 재고·자산이 아닌 물건 (반품 검수 대기·수리 중) — 총 보유 옆에 참고로
+    import('../services/rmaService.js').then((R) => Promise.all([R.loadInspections(), import('../services/repairService.js').then((S) => S.loadRepairs())])).then(() => { if (el.isConnected) draw(); }).catch(() => { /* 참고 숫자라 없어도 됨 */ });
     Promise.all([loadAssets(), loadRentalItems(), loadRentals()])
       .then(() => { holdReady = true; if (el.isConnected) draw(); })
       .catch((err) => toast(`자산·대여 장비 수량을 불러오지 못했습니다: ${err.message}`, 'error'));

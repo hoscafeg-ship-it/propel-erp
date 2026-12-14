@@ -222,7 +222,7 @@ export function renderTxnHistory(box, { kinds = null, title = '거래 내역' } 
   let page = 1;
   box.innerHTML = `
     <div class="card">
-      <div class="card-head"><h3>${escapeHtml(title)}</h3>${kinds ? '' : `<div class="tabs" style="border:0;padding:0;margin-left:12px"><button data-view="daily">일자·제품별 합계</button><button data-view="txn">거래별</button></div>`}<span class="spacer"></span><span class="td-sub" data-sum></span><button class="btn sm" data-csv>엑셀 다운로드</button></div>
+      <div class="card-head"><h3>${escapeHtml(title)}</h3>${kinds ? '' : `<div class="tabs" style="border:0;padding:0;margin-left:12px"><button data-view="daily">일자·제품별 합계</button><button data-view="txn">거래별</button></div>`}<span class="spacer"></span><span class="td-sub" data-sum></span><button class="btn sm" data-csv>엑셀 내보내기</button></div>
       <div class="toolbar">
         <select class="input" name="period">${PERIOD_OPTIONS.map(([k, l]) => `<option value="${k}" ${k === f.period ? 'selected' : ''}>${l}</option>`).join('')}<option value="custom">직접 지정</option></select>
         <input class="input" type="date" name="from" value="${f.from}" aria-label="시작일" style="width:auto">

@@ -79,7 +79,7 @@ export function renderMobile(root, { onPc, onSignOut }) {
         <button data-tab="in"><span>📥</span>입고</button>
         <button data-tab="out"><span>📤</span>출고</button>
         <button data-tab="move"><span>🔁</span>이동</button>
-        <button data-tab="rental"><span>🔧</span>대여</button>
+        <button data-tab="rental"><span>🤝</span>대여</button>
       </nav>
     </div>`;
   const main = root.querySelector('[data-main]');
@@ -97,7 +97,22 @@ export function renderMobile(root, { onPc, onSignOut }) {
     else drawRental();
     main.scrollTop = 0;
   };
-  root.querySelector('.m-tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; show(); } });
+  root.querySelector('.m-tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b && b.dataset.tab !== tab) { tab = b.dataset.tab; history.pushState({ mTab: tab }, ''); show(); } });
+  // 휴대폰 뒤로가기: 탭 이동은 하나씩 되돌아가고, 맨 처음 화면에서는 "한 번 더 누르면 나갑니다" (바로 앱이 닫히지 않게)
+  history.replaceState({ mBase: true }, ''); history.pushState({ mTab: tab }, '');
+  let exitArmed = 0;
+  const onPop = (e) => {
+    const st = e.state || {};
+    if (st.unitCard) return; // 물건 카드는 카드 쪽에서
+    if (location.hash.length > 1) return; // 라벨 주소(#/units?id=…)로 들어온 것 = 뒤로가기가 아님
+    if (st.mTab) { exitArmed = 0; if (st.mTab !== tab) { tab = st.mTab; show(); } return; }
+    if (document.querySelector('dialog[open]')) { history.pushState({ mTab: tab }, ''); return; }
+    if (exitArmed && Date.now() - exitArmed < 2500) { window.removeEventListener('popstate', onPop); history.back(); return; }
+    exitArmed = Date.now();
+    history.pushState({ mTab: tab }, '');
+    toast('뒤로가기를 한 번 더 누르면 앱을 나갑니다.', 'info');
+  };
+  window.addEventListener('popstate', onPop);
   root.querySelector('[data-menu]').addEventListener('click', () => {
     const m = openModal({
       title: '메뉴',
@@ -159,7 +174,7 @@ export function renderMobile(root, { onPc, onSignOut }) {
   // 라벨을 찍으면 물건 카드: 지금 단계 · 이력 · 다음 할 일 (처리는 PC 화면으로 넘어가서)
   async function openLabel(id) {
     const { openUnit } = await import('../components/unitView.js');
-    await openUnit(id, { mobile: true, onPc: (href) => { onPc(); location.hash = href; }, onNext: scanLabel, onChanged: () => refreshWork() });
+    await openUnit(id, { mobile: true, onPc: (href) => { onPc({ remember: false }); location.hash = href; }, onNext: scanLabel, onChanged: () => refreshWork() });
   }
   // 라벨 찍기: 찍으면 물건 카드 → 처리 → "다음 라벨 찍기"로 계속
   function scanLabel() {
@@ -191,7 +206,7 @@ export function renderMobile(root, { onPc, onSignOut }) {
       m.body.querySelector('[data-hist]').innerHTML = h.length ? h.slice(0, 15).map((x) => `<div class="m-row m-hist"><span>${escapeHtml(String(x.at || '').slice(0, 10))} · ${escapeHtml(x.event)}${x.reason ? `<br><small>${escapeHtml(x.reason)}</small>` : ''}</span><small>${x.toWarehouseId ? escapeHtml(whName(x.toWarehouseId)) : ''}</small></div>`).join('') : '이력이 없습니다.';
     } catch (err) { m.body.querySelector('[data-hist]').textContent = err.message; }
   }
-  const openAssetFromHash = () => { const id = assetIdOf(location.hash); if (id) { openLabel(id); history.replaceState(null, '', location.pathname + location.search); } };
+  const openAssetFromHash = () => { const id = assetIdOf(location.hash); if (id) { openLabel(id); history.replaceState({ mTab: tab }, '', location.pathname + location.search); } };
 
   // ---------- 첫 화면 할 일: 회수·검수·수리·반납 물건을 한 건씩 (누르면 물건 카드에서 바로 처리) ----------
   async function drawWorkList(force) {
@@ -471,16 +486,16 @@ export function renderMobile(root, { onPc, onSignOut }) {
     main.querySelector('[data-list]').addEventListener('click', (e) => {
       const b = e.target.closest('[data-ret]'); if (!b) return;
       const x = fleet.find((f) => f.item.code === b.dataset.ret);
-      openModal({
+      const rm = openModal({
         title: `반납 · ${x.item.code}`,
         body: `<p style="margin-top:0">${escapeHtml(x.active.renter)} · ${escapeHtml(x.active.startDate)} ~ ${escapeHtml(x.active.dueDate)}</p>
           <div class="m-form"><label><span>반납일</span><input class="input" type="date" name="date" value="${dateString()}"></label>
-          <label><span>상태</span><select class="input" name="cond"><option value="정상">정상 → 바로 다시 대여 가능</option><option value="이상">이상 → 검수 대기</option></select></label>
-          <label><span>이상 내용</span><input class="input" name="symptom" maxlength="200"></label></div>`,
+          <div style="grid-column:1 / -1"><span class="td-sub">상태</span><div class="ua-choices"><label class="ua-choice"><input type="radio" name="cond" value="정상"><span>정상 → 다시 대여 가능</span></label><label class="ua-choice danger"><input type="radio" name="cond" value="이상"><span>이상 있음 → 검수 대기</span></label></div></div>
+          <label data-sym hidden><span>이상 내용</span><input class="input" name="symptom" maxlength="200" placeholder="예) 호스 찢어짐"></label></div>`,
         actions: [{ label: '취소' }, {
           label: '반납 처리', variant: 'primary', submit: true,
           async onClick({ body }) {
-            const v = (k) => body.querySelector(`[name=${k}]`).value;
+            const v = (k) => (k === 'cond' ? body.querySelector('[name=cond]:checked')?.value || '' : body.querySelector(`[name=${k}]`).value);
             const s = await returnRental(x.active, { returnedDate: v('date'), condition: v('cond'), symptom: v('symptom').trim() });
             toast(s.inspectionId ? `반납 처리하고 검수로 보냈습니다 (${s.inspectionId}).` : '반납 처리했습니다.', 'success');
             reload();
@@ -488,6 +503,8 @@ export function renderMobile(root, { onPc, onSignOut }) {
           },
         }],
       });
+      const okBtn = rm.dialog.querySelector('.modal-foot .btn.primary'); okBtn?.classList.add('is-dim'); // 고르기 전엔 흐리게
+      rm.body.addEventListener('change', () => { const c = rm.body.querySelector('[name=cond]:checked')?.value; rm.body.querySelector('[data-sym]').hidden = c !== '이상'; okBtn?.classList.toggle('is-dim', !c); if (okBtn && c) okBtn.textContent = c === '정상' ? '정상 반납' : '검수 대기로 반납'; });
     });
   }
 
@@ -495,5 +512,5 @@ export function renderMobile(root, { onPc, onSignOut }) {
   openAssetFromHash(); // 자산 라벨 QR로 들어온 경우
   window.addEventListener('hashchange', openAssetFromHash);
   const unsub = onStateChange(() => { if (tab === 'lookup' && lookupText) drawLookup(); });
-  return () => { unsub?.(); window.removeEventListener('hashchange', openAssetFromHash); };
+  return () => { unsub?.(); window.removeEventListener('hashchange', openAssetFromHash); window.removeEventListener('popstate', onPop); };
 }

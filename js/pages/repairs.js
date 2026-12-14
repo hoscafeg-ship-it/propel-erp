@@ -1,11 +1,11 @@
-// 수리: 검수에서 "수리 진행"으로 넘어온 반품 불량·파손·기타와 대여 장비를 고쳐서 다시 판매(또는 대여)하기까지
+// 수리: 검수에서 "수리로 보내기"로 넘어온 반품 불량·파손·기타와 대여 장비를 고쳐서 다시 판매(또는 대여)하기까지
 //   진단(부품 필요/필요 없음) → 수리 대기(부품 발주·도착) → 수리 진행 → 수리 완료 → 판매 등록(새상품·리퍼·중고·전시)
 //   언제든 수리 불가 → 부품용·폐기·택배사 인계. 파손 건은 택배사 보상을 신청해야 수리 완료·폐기 가능
 import { state, onStateChange } from '../core/state.js';
 import { escapeHtml, fmtNumber, dateString } from '../utils/formatter.js';
 import { renderTable } from '../components/table.js';
 import { openModal, toast, confirmDialog } from '../components/modal.js';
-import { warehouseOptions } from '../components/formParts.js';
+import { warehouseOptions, kindChip } from '../components/formParts.js';
 import { allowingNegative } from '../components/stockGuard.js';
 import { downloadWorkbook } from '../utils/fileReader.js';
 import {
@@ -14,7 +14,9 @@ import {
 } from '../services/repairService.js';
 import { loadRma } from '../services/rmaService.js';
 import { compBlockHtml, bindCompBlock } from '../components/compForm.js';
+import { compInfo } from '../services/compensationService.js';
 import { confirmSale } from '../components/unitActions.js';
+import { printLabelsFor } from '../components/unitLabel.js';
 
 const REPAIRER_KEY = 'propel.repairer';
 const lastRepairer = () => { try { return localStorage.getItem(REPAIRER_KEY) || ''; } catch { return ''; } };
@@ -27,6 +29,9 @@ const compact = (v) => String(v || '').toUpperCase().replace(/[-_\s]/g, '');
 const byCode = (code) => { const c = compact(code); if (!c) return null; const hits = state.products.filter((p) => compact(p.groupId) === c); return hits.find((p) => p.active !== 'N') || hits[0] || null; };
 const won = (n) => `${fmtNumber(n || 0)}원`;
 const STATE_CHIP = { 발주필요: 'danger', 발주: 'warn', 도착: 'ok', 재고: 'info', 사용: 'mute', 취소: 'mute' };
+const picked = new Set(); // 라벨 인쇄할 수리 건
+/** 라벨 인쇄: 처음 붙인 물건 라벨(반품 R·대여 품목코드)과 같은 라벨. 같은 물건은 한 장만 */
+async function printFor(ids) { try { await printLabelsFor(ids); } catch (e) { toast(e.message, 'error'); } }
 const STATE_LABEL = { 발주필요: '발주 필요', 발주: '발주함', 도착: '도착', 재고: '재고 사용 예정', 사용: '재고에서 사용', 취소: '뺌' };
 
 function stageChip(s, hold = false) {
@@ -38,8 +43,17 @@ const rmaOf = (r) => (r.sourceType === '반품교환' ? (state.rma || []).find((
 /** 수리 상세: 단계 표시 + 지금 할 일 */
 function openRepair(id) {
   const sel = new Set(); // 고른 부품 줄
-  const m = openModal({ title: `수리 ${id}`, wide: true, body: '', actions: [{ label: '닫기' }] });
+  // 아래 고정줄의 초록 버튼 = 지금 단계의 일 (수리 완료 / 판매 등록) — 수리 내용을 적은 뒤 스크롤하지 않아도 되게
+  const m = openModal({ title: `수리 ${id}`, wide: true, body: '', actions: [{ label: '닫기' }, { label: '라벨 인쇄 (A4)', onClick: async () => { await printFor([id]); return false; } },
+    { label: '지금 할 일', variant: 'primary', onClick: () => { const a = footBtn?.dataset.go; const b = a && body.querySelector(`[data-act="${a}"]`); if (b) { b.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); b.click(); } return false; } }] });
   const body = m.body;
+  const footBtn = [...m.dialog.querySelectorAll('.modal-foot button')].pop();
+  const paintFoot = (r, st, hold) => {
+    const go = r.status === '진행' && st.key === 3 && !hold ? 'complete' : r.status === '수리완료' ? 'sale' : '';
+    footBtn.hidden = !go; footBtn.dataset.go = go;
+    footBtn.textContent = go === 'complete' ? '수리 완료' : go === 'sale' ? '판매 등록' : '';
+    footBtn.disabled = go === 'sale' && r.sourceType !== '대여' && !body.querySelector('[data-f="sale"]')?.value; // 판매 방법을 고르기 전엔 흐리게
+  };
   const cur = () => state.repairs.find((x) => x.id === id);
 
   function draw() {
@@ -67,12 +81,13 @@ function openRepair(id) {
       </dl>
       <ol class="rsteps" aria-label="수리 단계">${STAGES.map((s, i) => `<li class="${stepIdx > i ? 'done' : stepIdx === i ? 'now' : ''}"><span>${stepIdx > i ? '✓' : i + 1}</span>${escapeHtml(s)}</li>`).join('')}</ol>
       <p style="margin:4px 0 14px">지금: ${stageChip(st, hold)}${st.key === 'giveup' || st.key === 'done' ? '' : ` <span class="td-sub">${escapeHtml(nextHint(st, parts))}</span>`}</p>
+      ${open && hold ? '<p class="notice warn" style="margin:0 0 10px">파손 건: 진단·부품 발주는 지금 해도 되지만, <b>수리 완료·수리 불가</b>는 아래 택배사 보상을 신청(또는 "보상 안 함")한 뒤에 됩니다.</p>' : ''}
       ${rma ? compBlockHtml(rma) : ''}
 
       <section class="rsec"><h4>1. 진단</h4>
         ${open ? `<textarea class="input" data-diag rows="2" maxlength="500" placeholder="원인과 확인한 내용 (예: 모터 소손, 스위치 파손)">${escapeHtml(r.diagnosis)}</textarea>
           <div class="rsec-foot"><span class="td-sub">${r.partsNeed === 'Y' ? '부품 필요로 정함 → 아래에서 부품을 적으세요.' : r.partsNeed === 'N' ? '부품 필요 없음으로 정함 → 바로 수리 진행.' : '부품이 필요한지 정하면 수리 대기 / 수리 진행으로 나뉩니다.'}</span>
-            <button type="button" class="btn sm" data-act="diag">진단만 저장</button><button type="button" class="btn sm ${r.partsNeed === 'Y' ? 'primary' : ''}" data-act="diagY">부품 필요 → 수리 대기</button><button type="button" class="btn sm ${r.partsNeed === 'N' ? 'primary' : ''}" data-act="diagN">부품 필요 없음 → 수리 진행</button></div>`
+            <button type="button" class="btn sm" data-act="diag">진단만 저장</button><button type="button" class="btn sm ${st.key === 0 ? 'primary' : ''}" data-act="diagY">${r.partsNeed === 'Y' ? '✓ ' : ''}부품 필요 → 수리 대기</button><button type="button" class="btn sm ${st.key === 0 ? 'primary' : ''}" data-act="diagN">${r.partsNeed === 'N' ? '✓ ' : ''}부품 필요 없음 → 수리 진행</button></div>`
     : `<p class="pre">${escapeHtml(r.diagnosis || '–')}</p>`}
       </section>
 
@@ -89,7 +104,7 @@ function openRepair(id) {
             <td class="r num">${x.unitCost ? won(x.unitCost * x.qty) : '–'}</td></tr>`; }).join('')}
           </tbody></table></div>` : `<p class="td-sub">${open ? '필요한 부품을 아래에서 추가하세요. 같은 곳에 함께 주문하는 부품은 여러 줄을 골라 한 번에 발주·도착 처리할 수 있습니다.' : '사용한 부품이 없습니다.'}</p>`}
         ${open && parts.some((x) => ['발주필요', '발주', '재고'].includes(x.state)) ? `
-          <div class="rbatch-head td-sub">왼쪽 칸에서 줄을 고른 뒤 처리하세요 · 고른 줄 <strong data-selcount>${sel.size}</strong>개 <button type="button" class="btn sm" data-act="selall" style="margin-left:8px">모두 선택</button><button type="button" class="btn sm" data-act="selnone">모두 해제</button><button type="button" class="btn sm" data-act="cancelpart" style="margin-left:8px">고른 줄 빼기</button></div>
+          <div class="rbatch-head td-sub">줄을 고르지 않으면 해당하는 줄 모두를 처리합니다 · 고른 줄 <strong data-selcount>${sel.size}</strong>개 <button type="button" class="btn sm" data-act="selall" style="margin-left:8px">모두 선택</button><button type="button" class="btn sm" data-act="selnone">모두 해제</button><button type="button" class="btn sm" data-act="cost" title="고른 줄(안 고르면 단가가 빈 줄 모두)의 단가 — 보상 청구 금액에 쓰임">단가 넣기</button><button type="button" class="btn sm" data-act="cancelpart" style="margin-left:8px">고른 줄 빼기</button></div>
           ${parts.some((x) => x.state === '발주필요') ? `<div class="rbatch">
             <strong class="rbatch-label">발주</strong>
             <label class="field"><span>발주일</span><input class="input" type="date" data-f="orderDate" value="${dateString()}"></label>
@@ -114,10 +129,10 @@ function openRepair(id) {
       </section>
 
       <section class="rsec"><h4>4. 수리 완료</h4>
-        ${r.status === '진행' ? (st.key === 3 && hold ? '<p class="notice error" style="margin:0">파손 건이라 택배사 보상을 신청(또는 "보상 안 함")해야 수리 완료를 기록할 수 있습니다. 위 <b>택배사 보상</b> 칸에서 신청하세요.</p>' : st.key === 3 ? `<div class="form-grid">
+        ${r.status === '진행' ? (st.key === 3 && hold ? '<p class="notice error" style="margin:0">파손 건이라 택배사 보상을 신청(또는 "보상 안 함")해야 수리 완료를 기록할 수 있습니다. <button type="button" class="btn sm primary" data-compjump="apply">택배사 보상 신청</button> <button type="button" class="btn sm" data-compjump="decline">보상 안 함</button></p>' : st.key === 3 ? `<div class="form-grid">
             <label class="field"><span>수리자</span><input class="input" data-f="repairer" maxlength="50" value="${escapeHtml(lastRepairer())}"></label>
             <label class="field"><span>수리 완료일</span><input class="input" type="date" data-f="repairedDate" value="${dateString()}"></label>
-            ${rental ? '' : '<label class="field"><span>공임 (원, 선택)</span><input class="input" data-f="labor" inputmode="numeric" placeholder="택배사 보상 청구액에 더해짐"></label>'}
+            ${rental ? '' : `<label class="field"><span>공임 (원, 선택)</span><input class="input" data-f="labor" inputmode="numeric" placeholder="택배사 보상 청구액에 더해짐" value="${r.laborCost || ''}"></label>`}
             <label class="field full"><span>수리 내용</span><textarea class="input" data-f="content" rows="2" maxlength="500" placeholder="무엇을 고쳤는지, 시운전 결과"></textarea></label>
           </div>
           <div class="rsec-foot"><span class="td-sub">${parts.some((x) => x.state === '재고') ? `"재고 사용" 부품은 이때 ${escapeHtml(whName(r.warehouseId))} 재고에서 빠집니다.` : ''}</span><button type="button" class="btn primary sm" data-act="complete">수리 완료</button></div>`
@@ -127,7 +142,7 @@ function openRepair(id) {
 
       <section class="rsec"><h4>5. 판매 등록</h4>
         ${r.status === '수리완료' ? `<div class="form-grid">
-            <label class="field"><span>처리</span><select class="input" data-f="sale">${(rental ? RENTAL_SALE_RESULTS : SALE_RESULTS).map(([k, l]) => `<option value="${k}">${escapeHtml(l)}</option>`).join('')}</select></label>
+            <label class="field"><span>처리</span><select class="input" data-f="sale">${rental ? '' : '<option value="" selected disabled>골라 주세요 (리퍼·중고·전시·새상품)</option>'}${(rental ? RENTAL_SALE_RESULTS : SALE_RESULTS).map(([k, l]) => `<option value="${k}">${escapeHtml(l)}</option>`).join('')}</select></label>
             ${rental ? '' : `<label class="field"><span>입고 창고</span><select class="input" data-f="saleWh">${warehouseOptions(r.warehouseId)}</select></label>`}
             <label class="field full"><span>메모</span><input class="input" data-f="saleMemo" maxlength="200" placeholder="예: 리퍼 상품으로 등록, 박스 교체"></label>
           </div>
@@ -145,6 +160,7 @@ function openRepair(id) {
         </div>
         <div class="rsec-foot"><span class="td-sub">아직 발주하지 않은 부품 줄과 재고 사용 예정 줄은 함께 뺍니다. 이미 도착한 부품은 따로 정리해 주세요.</span><button type="button" class="btn danger sm" data-act="giveup">수리 불가 처리</button></div>
       </details>` : ''}`;
+    paintFoot(r, st, hold);
   }
 
   function nextHint(st, parts) {
@@ -160,9 +176,12 @@ function openRepair(id) {
   body.addEventListener('change', (e) => {
     const c = e.target.closest('[data-sel]');
     if (c) { if (c.checked) sel.add(c.dataset.sel); else sel.delete(c.dataset.sel); const n = body.querySelector('[data-selcount]'); if (n) n.textContent = sel.size; }
+    if (e.target.closest('[data-f="sale"]') && footBtn.dataset.go === 'sale') footBtn.disabled = !e.target.value;
   });
   body.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) e.preventDefault(); }); // 창 안 Enter 로 닫히지 않게
   body.addEventListener('click', async (e) => {
+    const jump = e.target.closest('[data-compjump]');
+    if (jump) { body.querySelector(`[data-compbox] [data-comp="${jump.dataset.compjump}"]`)?.click(); return; }
     const btn = e.target.closest('[data-act]'); if (!btn) return;
     const act = btn.dataset.act; const r = cur();
     if (act === 'selall' || act === 'selnone') {
@@ -191,10 +210,24 @@ function openRepair(id) {
         if (code && !pp) throw new Error(`"${code}" 모델코드를 제품마스터에서 찾을 수 없습니다. 재고에 없는 부품이면 모델코드를 비우고 이름만 적으세요.`);
         await addPart(r, { name: f('pname'), productId: pp?.id || '', qty: f('pqty'), procure: f('procure'), unitCost: f('pcost') });
         toast('부품을 추가했습니다.', 'success');
+      } else if (act === 'cost') {
+        const list = picked().length ? picked() : partsOf(r.id).filter((x) => !x.unitCost && x.state !== '취소');
+        if (!list.length) throw new Error('단가를 넣을 줄을 왼쪽 칸에서 골라 주세요.');
+        const v = await new Promise((res) => {
+          let done = false;
+          const pm = openModal({ title: '부품 단가 (1개 값)', body: `<p class="td-sub" style="margin-top:0">${escapeHtml(list.map((x) => `${x.name} ×${x.qty}`).join(', '))}</p><label class="field"><span>단가 (원)</span><input class="input" name="c" inputmode="numeric" placeholder="예) 12000" autofocus></label>`,
+            actions: [{ label: '그만두기' }, { label: '넣기', variant: 'primary', submit: true, onClick: ({ body: b }) => { done = true; res(b.querySelector('[name=c]').value); return true; } }] });
+          pm.dialog.addEventListener('close', () => { if (!done) res(null); });
+        });
+        if (v === null) return;
+        await updateParts(r, list, 'cost', { unitCost: v });
+        sel.clear();
+        toast(`${list.length}줄에 단가를 넣었습니다.`, 'success');
       } else if (act === 'order' || act === 'arrive' || act === 'cancelpart') {
-        const list = picked();
         const want = { order: '발주필요', arrive: '발주' }[act];
-        if (!list.length) throw new Error('먼저 왼쪽 칸에서 부품 줄을 골라 주세요.');
+        // 줄을 안 골랐으면: 발주는 "발주 필요" 줄 모두, 도착은 "발주함" 줄 모두 (한 줄뿐일 때 체크하지 않아도 되게)
+        const list = picked().length ? picked() : want ? partsOf(r.id).filter((x) => x.state === want) : [];
+        if (!list.length) throw new Error(act === 'cancelpart' ? '뺄 줄을 왼쪽 칸에서 골라 주세요.' : '처리할 부품 줄이 없습니다.');
         if (want && list.some((x) => x.state !== want)) throw new Error(act === 'order' ? '발주가 필요한 줄만 골라 주세요.' : '발주한 줄만 골라 주세요.');
         if (act === 'cancelpart' && !(await confirmDialog(`${list.map((x) => x.name).join(', ')} 줄을 뺄까요?`, { confirmLabel: '빼기' }))) return;
         await updateParts(r, list, act === 'cancelpart' ? 'cancel' : act, { orderDate: f('orderDate'), supplier: f('supplier'), eta: f('eta'), arrivedDate: f('arrivedDate') });
@@ -202,6 +235,10 @@ function openRepair(id) {
         toast(act === 'order' ? '발주를 기록했습니다.' : act === 'arrive' ? '도착을 기록했습니다.' : '줄을 뺐습니다.', 'success');
       } else if (act === 'complete') {
         const repairer = f('repairer').trim(); rememberRepairer(repairer);
+        // 보상 청구하는 건인데 부품 단가가 빈 줄 → 청구 금액이 적게 잡히니 한 번 확인
+        const rmaC = rmaOf(r); const noCost = partsOf(r.id).filter((x) => ['재고', '도착', '사용'].includes(x.state) && !x.unitCost);
+        if (rmaC && compInfo(rmaC).target && compInfo(rmaC).status !== '안함' && noCost.length
+          && !(await confirmDialog(`단가가 비어 있는 부품 ${noCost.length}줄 (${noCost.map((x) => x.name).join(', ')})이 있습니다.\n이대로면 택배사 보상 청구 금액에 부품비가 0원으로 들어갑니다. "취소"를 누르고 부품 표의 [단가 넣기]로 넣은 뒤 완료하는 것을 권합니다.`, { title: '부품 단가 확인', confirmLabel: '0원으로 그대로 완료' }))) { body.querySelector('[data-act="cost"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
         await allowingNegative((neg) => completeRepair(r, { repairer, content: f('content'), repairedDate: f('repairedDate'), laborCost: f('labor'), allowNegative: neg }));
         toast('수리 완료를 기록했습니다. 이제 판매 등록을 하세요.', 'success');
       } else if (act === 'sale') {
@@ -217,7 +254,16 @@ function openRepair(id) {
       }
       draw();
     } catch (err) {
-      if (err.code !== 'cancelled') m.setError(err.message);
+      // 오류는 누른 버튼 바로 옆 한 곳에만 (아래쪽에 같은 말이 두 번 뜨지 않게)
+      let shown = false;
+      if (err.code !== 'cancelled' && err.code !== 'conflict') {
+        const host = btn.closest('.rsec-foot, .rbatch, .radd, .rbatch-head');
+        if (host) { host.querySelector('.inline-err')?.remove(); host.insertAdjacentHTML('beforeend', `<span class="form-error inline-err">${escapeHtml(err.message)}</span>`); host.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); shown = true; }
+      }
+      if (shown) { /* 버튼 옆에 보여 줌 */ } else if (err.code === 'conflict') { // 그사이 다른 사람이 바꿈 → 최신으로 다시 그림 (새로고침 없이)
+        try { await loadRepairs(true); } catch { /* 그대로 */ }
+        draw(); m.setError('그사이 다른 사람이 이 수리 건을 바꿨습니다. 최신 내용으로 다시 보여 드렸으니 확인하고 다시 눌러 주세요.');
+      } else if (err.code !== 'cancelled') m.setError(err.message);
     } finally { btn.disabled = false; }
   });
   bindCompBlock(body, { onChanged: () => draw() });
@@ -228,9 +274,9 @@ let unsubscribe = null;
 export default {
   title: '수리',
   async render(el, params) {
-    let tab = '진행'; let page = 1; let stage = ''; let q = '';
+    let tab = '진행'; let page = 1; let stage = ''; let q = ''; let shown = [];
     el.innerHTML = `
-      <div class="page-head"><div><h2>수리</h2><p>검수에서 "수리 진행"으로 넘어온 불량·파손 제품과 대여 장비를 고쳐 다시 판매(대여)하기까지 관리합니다. 진단 → 수리 대기(부품 발주·도착) → 수리 진행 → 판매 등록(새상품·리퍼·중고·전시)</p></div><span class="spacer"></span><button class="btn" data-export>엑셀로 내보내기</button></div>
+      <div class="page-head"><div><h2>수리</h2><p>검수에서 "수리로 보내기"로 넘어온 불량·파손 제품과 대여 장비를 고쳐 다시 판매(대여)하기까지 관리합니다. 진단 → 수리 대기(부품 발주·도착) → 수리 진행 → 판매 등록(새상품·리퍼·중고·전시)</p></div><span class="spacer"></span><div class="head-actions"><button class="btn" data-export>엑셀 내보내기</button><button class="btn" data-print title="목록 왼쪽 칸에서 고른 건의 물건 라벨(A4 한 장 = 한 개)">라벨 인쇄</button></div></div>
       <div class="kpis" data-kpis></div>
       <div class="card">
         <div class="tabs"><button data-tab="진행">진행 중</button><button data-tab="끝남">끝난 건</button><button data-tab="전체">전체</button>
@@ -258,12 +304,15 @@ export default {
         rows = rows.filter(({ r }) => [r.id, r.sourceId, r.itemCode, what(r), prod(r.productId)?.name, r.symptom, ...(state.repairParts || []).filter((p) => p.repairId === r.id).map((p) => p.name)].join(' ').toUpperCase().includes(k));
       }
       rows.sort((a, b) => b.r.id.localeCompare(a.r.id));
+      shown = rows.map((x) => x.r.id);
       renderTable(el.querySelector('[data-table]'), {
         rows, page, pageSize: 50, onPage: (n) => { page = n; draw(); }, rowClass: () => 'clickable',
-        empty: tab === '진행' ? '<strong>진행 중인 수리가 없습니다</strong>검수에서 "수리 진행"으로 판정하면 여기에 생깁니다.' : '<strong>수리 기록이 없습니다</strong>',
+        empty: tab === '진행' ? '<strong>진행 중인 수리가 없습니다</strong>검수에서 "수리로 보내기"를 고르면 여기에 생깁니다.' : '<strong>수리 기록이 없습니다</strong>',
         columns: [
-          { label: '수리ID', html: ({ r }) => `<span class="td-main">${escapeHtml(r.id)}</span><div class="td-sub">${escapeHtml(r.acceptDate)}</div><button hidden data-open="${escapeHtml(r.id)}"></button>` },
-          { label: '들어온 곳', html: ({ r }) => `<span class="chip ${r.sourceType === '대여' ? 'acc' : 'warn'}">${escapeHtml(r.sourceType)}</span> <span class="td-sub">${escapeHtml(r.sourceId)}</span>` },
+          { label: '', headHtml: `<input type="checkbox" data-pickhead ${rows.length && rows.every((x) => picked.has(x.r.id)) ? 'checked' : ''} aria-label="지금 목록 모두 고르기 (라벨 인쇄용)" title="지금 목록 모두 고르기">`, html: ({ r }) => `<input type="checkbox" data-pick="${escapeHtml(r.id)}" ${picked.has(r.id) ? 'checked' : ''} aria-label="라벨 인쇄할 건 고르기">` },
+          // 첫 칸은 손에 든 라벨 번호 (반품 R… · 대여 품목코드), 수리 번호 S…는 작게
+          { label: '라벨', html: ({ r }) => `<span class="td-main">${escapeHtml(r.sourceType === '대여' ? r.itemCode || r.sourceId : r.sourceId)}</span><div class="td-sub">수리 ${escapeHtml(r.id)} · ${escapeHtml(r.acceptDate)}</div><button hidden data-open="${escapeHtml(r.id)}"></button>` },
+          { label: '종류', html: ({ r }) => `${kindChip(r.sourceType === '대여' ? '대여' : rmaOf(r)?.type || '반품')}` },
           { label: '제품', html: ({ r }) => `<span class="td-main">${escapeHtml(what(r))}</span><div class="td-sub">${escapeHtml(r.symptom.slice(0, 40))}</div>` },
           { label: '단계', html: ({ r, s }) => stageChip(s, OPEN.includes(r.status) && repairHold(r)) },
           { label: '부품', html: ({ r }) => { const ps = partsOf(r.id); const done = ps.filter((p) => ['도착', '사용', '재고'].includes(p.state)).length; return ps.length ? `<span class="num">${done}/${ps.length}</span> <span class="td-sub">${escapeHtml(ps.map((p) => p.name).join(', ').slice(0, 30))}</span>` : '<span class="td-sub">–</span>'; } },
@@ -286,7 +335,20 @@ export default {
       catch (err) { toast(err.message, 'error'); }
     });
     el.querySelector('[data-q]').addEventListener('input', (e) => { q = e.target.value.trim(); page = 1; draw(); });
-    el.querySelector('[data-table]').addEventListener('click', (e) => { const tr = e.target.closest('tbody tr'); const id = tr?.querySelector('[data-open]')?.dataset.open; if (id) openRepair(id); });
+    const printBtn = el.querySelector('[data-print]');
+    const paintPick = () => { [...picked].forEach((k) => { if (!(state.repairs || []).some((r) => r.id === k)) picked.delete(k); }); printBtn.textContent = picked.size ? `라벨 인쇄 (${picked.size})` : '라벨 인쇄'; };
+    paintPick();
+    el.querySelector('[data-table]').addEventListener('change', (e) => { if (!e.target.closest('[data-pickhead]')) return; if (e.target.checked) shown.forEach((k) => picked.add(k)); else shown.forEach((k) => picked.delete(k)); paintPick(); draw(); });
+    printBtn.addEventListener('click', () => {
+      if (!picked.size) { toast('라벨을 인쇄할 수리 건을 목록 왼쪽 칸에서 고르세요. 한 건이면 그 건을 열어 "라벨 인쇄"를 눌러도 됩니다.', 'error'); return; }
+      printFor([...picked]);
+    });
+    el.querySelector('[data-table]').addEventListener('click', (e) => {
+      if (e.target.closest('[data-pickhead]')) return;
+      const cb = e.target.closest('[data-pick]');
+      if (cb) { if (cb.checked) picked.add(cb.dataset.pick); else picked.delete(cb.dataset.pick); paintPick(); return; }
+      const tr = e.target.closest('tbody tr'); const id = tr?.querySelector('[data-open]')?.dataset.open; if (id) openRepair(id);
+    });
     unsubscribe = onStateChange(() => { if (!state.repairs || !state.repairParts) loadRepairs().then(draw); else draw(); });
     const openId = params?.get('open');
     if (openId && state.repairs.some((r) => r.id === openId)) openRepair(openId);

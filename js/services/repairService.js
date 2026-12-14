@@ -107,13 +107,27 @@ async function noteRmaInLock(rmaId, text) {
 /**
  * 검수 판정 "수리 진행"에서 부름 (검수 잠금 안). insp = 검수 행. 반환: 수리 행
  */
+/** 기준 창고 (대여 장비 수리처럼 창고가 없는 건의 재고 부품을 여기서 꺼냄) */
+const baseWh = () => state.warehouses.find((w) => w.isBase === 'Y' && w.active !== 'N')?.id || state.warehouses.find((w) => w.active !== 'N')?.id || '';
+/**
+ * 네트워크가 끊겨 다시 눌렀을 때 같은 일을 두 번 하지 않게: 이 행의 지금 버전으로 정해지는 요청 번호
+ * (거래는 같은 요청 번호면 한 번만 기록됨), 그리고 지난번에 만들다 만 자산 찾기
+ */
+export const retryId = (kind, row) => `${kind}:${row.id}:v${row.version}`;
+export async function leftoverAssets(sourceRef, since) {
+  return (await table.read(SHEET.ASSETS)).filter((a) => a.sourceTxnId === sourceRef && String(a.createdAt) >= String(since || '') && !/취소/.test(a.closeReason || ''));
+}
+
 export async function createRepairInLock(insp, memo = '') {
+  // 다시 누른 경우: 이 검수에서 방금 만들다 만 수리 건이 있으면 그대로 씀
+  const left = (await table.read(SHEET.REPAIRS)).find((s) => s.inspectionId === insp.id && s.status !== '취소' && String(s.createdAt) >= String(insp.updatedAt || ''));
+  if (left) return left;
   const [n] = [await reserveSequence('마지막수리번호', 1)];
   const now = nowString();
   const rental = insp.sourceType === '대여';
   const [row] = await table.append(SHEET.REPAIRS, [{
     id: formatSeqId('S', n, 6), sourceType: insp.sourceType, sourceId: insp.sourceId, inspectionId: insp.id,
-    productId: insp.productId || '', itemCode: rental ? insp.assetId : '', warehouseId: insp.warehouseId,
+    productId: insp.productId || '', itemCode: rental ? insp.assetId : '', warehouseId: insp.warehouseId || baseWh(),
     symptom: insp.symptom || '', diagnosis: '', status: '진행', acceptDate: dateString(),
     repairer: '', content: '', repairedDate: '', partsCost: 0, result: '', resultTxnId: '', resultAssetId: '', doneDate: '',
     memo, createdAt: now, createdBy: who(), updatedAt: now, updatedBy: who(), version: 1,
@@ -199,6 +213,11 @@ export async function updateParts(r, parts, action, data = {}) {
       } else if (action === 'cancel') {
         if (![PART_STATES.NEED, PART_STATES.ORDERED, PART_STATES.STOCK].includes(cur.state)) throw new ApiError('validation', `${cur.name}: 도착했거나 사용한 부품은 뺄 수 없습니다.`);
         patch = { state: PART_STATES.CANCELLED, memo: [cur.memo, data.reason ? `취소: ${data.reason}` : '취소'].filter(Boolean).join(' / ').slice(0, 200) };
+      } else if (action === 'cost') { // 단가 넣기·고치기 (보상 청구 금액에 쓰임)
+        if (cur.state === PART_STATES.CANCELLED) throw new ApiError('validation', `${cur.name}: 뺀 줄입니다.`);
+        const c = Number(String(data.unitCost ?? '').replace(/[,\s원]/g, ''));
+        if (!Number.isFinite(c) || c < 0) throw new ApiError('validation', '단가를 숫자로 넣어 주세요.');
+        patch = { unitCost: Math.round(c) };
       } else throw new ApiError('validation', '알 수 없는 부품 처리입니다.');
       const next = bump(cur, patch);
       await table.writeRow(SHEET.REPAIR_PARTS, cur._row, next);
@@ -229,9 +248,10 @@ export async function completeRepair(r, { repairer, content, repairedDate, labor
     const stock = all.filter((p) => p.state === PART_STATES.STOCK);
     let txnId = '';
     if (stock.length) {
+      const wh = cur.warehouseId || baseWh(); // 예전에 창고 없이 만든 대여 장비 수리 건
       const res = await commitInLock(stock.map((p) => ({
-        type: 'OUT_ETC', productId: p.productId, warehouseId: cur.warehouseId, qty: -p.qty, taskNo: cur.id, memo: `수리 부품 사용 ${cur.id}`,
-      })), { memo: `수리 부품 사용 ${cur.id}` }, { allowNegative, allowInactive: true });
+        type: 'OUT_ETC', productId: p.productId, warehouseId: wh, qty: -p.qty, taskNo: cur.id, memo: `수리 부품 사용 ${cur.id}`,
+      })), { memo: `수리 부품 사용 ${cur.id}`, requestId: retryId('repair-done', cur) }, { allowNegative, allowInactive: true });
       txnId = res.txnId;
       for (const p of stock) await table.writeRow(SHEET.REPAIR_PARTS, p._row, bump(p, { state: PART_STATES.USED, useTxnId: txnId }));
     }
@@ -276,17 +296,18 @@ export async function finishRepair(r, { result, warehouseId, memo = '' }) {
       const res = await commitInLock([{
         type: rma?.type === '교환' ? 'IN_EXCHANGE' : 'IN_RETURN', productId: cur.productId, warehouseId: wh, qty: 1,
         companyCode: rma?.companyCode || '', taskNo: cur.id, refNo: rma?.orderNo || '', memo: `수리 완료 입고 ${cur.id}`,
-      }], { memo: `수리 완료 입고 ${cur.id}` }, { allowInactive: true });
+      }], { memo: `수리 완료 입고 ${cur.id}`, requestId: retryId('repair-sale', cur) }, { allowInactive: true });
       patch.resultTxnId = res.txnId; patch.warehouseId = wh;
       note = `수리 ${cur.id} 완료 → 새상품 재고(${state.warehouses.find((w) => w.id === wh)?.name || wh})`;
     } else {
       const status = ['REFURB', 'USED', 'DISPLAY'].includes(result) ? result : result === '폐기' ? 'DISPOSED' : 'ETC';
-      const [asset] = await registerAssetsInLock({
+      const left = await leftoverAssets(cur.id, cur.updatedAt); // 다시 누른 경우: 방금 만든 자산을 그대로
+      const [asset] = left.length ? left : await registerAssetsInLock({
         productId: cur.productId, warehouseId: wh, status, qty: 1, source: 'REPAIR', sourceRef: cur.id,
         identifier: `${cur.sourceId} 수리 ${cur.id}${result === '부품용' ? ' 부품용' : result === '택배사인계' ? ' 택배사 인계' : ''}`, reason: memo || cur.content || cur.symptom,
       });
-      if (result === '폐기') await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '폐기' }, '폐기 종료', memo);
-      if (result === '택배사인계') await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '택배사 인계' }, '택배사 인계', memo);
+      if (result === '폐기' && asset.state !== '종료') await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '폐기' }, '폐기 종료', memo);
+      if (result === '택배사인계' && asset.state !== '종료') await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '택배사 인계' }, '택배사 인계', memo);
       patch.resultAssetId = asset.id; patch.warehouseId = wh;
       note = `수리 ${cur.id} → ${resultLabel(result)} (자산 ${asset.id})`;
     }
@@ -294,7 +315,7 @@ export async function finishRepair(r, { result, warehouseId, memo = '' }) {
     // 수리 불가면 아직 쓰지 않은 부품 줄(발주 전·재고 사용 예정)은 취소
     if (giveup.includes(result)) {
       const open = (await table.read(SHEET.REPAIR_PARTS)).filter((p) => p.repairId === cur.id && [PART_STATES.NEED, PART_STATES.STOCK].includes(p.state));
-      for (const p of open) await table.writeRow(SHEET.REPAIR_PARTS, p._row, bump(p, { state: PART_STATES.CANCELLED, memo: [p.memo, '수리 불가로 취소'].filter(Boolean).join(' / ') }));
+      for (const p of open) await table.writeRow(SHEET.REPAIR_PARTS, p._row, bump(p, { state: PART_STATES.CANCELLED, memo: [p.memo, `수리 불가로 취소 (원래: ${p.state})`].filter(Boolean).join(' / ') }));
     }
     const next = bump(cur, patch);
     await table.writeRow(SHEET.REPAIRS, cur._row, next);

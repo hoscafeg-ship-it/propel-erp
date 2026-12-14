@@ -279,7 +279,8 @@ export async function commitInLock(lines, header = {}, opts = {}) {
 }
 
 async function commit(label, lines, header, opts = {}) {
-  const result = await withLock(label, () => commitInLock(lines, header, opts));
+  const { before, ...rest } = opts;
+  const result = await withLock(label, async () => { if (before) await before(); return commitInLock(lines, header, rest); });
   notifyStateChange();
   if (!result.duplicate) {
     const summary = result.lines.map((l) => `${productName(l.productId)} ${l.qty > 0 ? '+' : ''}${l.qty} (${whName(l.warehouseId)})`).join(', ');
@@ -330,12 +331,14 @@ const looksOrderNo = (v) => /\d{6,}/.test(String(v || '').replace(/\D+/g, (m) =>
 
 export async function postInOut(params) {
   const { type, bizDate, refNo, partner, memo, requestId, companyCode = '', allowNegative = false } = params;
-  // 주문번호로 출고하는 경우: 이미 출고된 번호면 막음 (단건 출고)
-  if (String(type).startsWith('OUT') && looksOrderNo(refNo)) {
-    const dups = await findShippedOrderNos([refNo, ...(params.items || []).map((i) => i.refNo)], { exceptRequestId: requestId, companyCode });
-    if (dups.length) throw duplicateOrderError(dups);
-  }
-  return commit(codeName('TXN_TYPE', type), buildInOutLines(params), { bizDate, refNo, partner, memo, requestId, companyCode }, { allowNegative });
+  // 주문번호로 출고하는 경우: 이미 출고된 번호면 막음 (단건 출고).
+  // 잠금 안에서 확인 → 휴대폰과 PC가 같은 주문번호를 동시에 출고해도 한 번만 나감
+  const check = String(type).startsWith('OUT') && looksOrderNo(refNo)
+    ? async () => {
+      const dups = await findShippedOrderNos([refNo, ...(params.items || []).map((i) => i.refNo)], { exceptRequestId: requestId, companyCode });
+      if (dups.length) throw duplicateOrderError(dups);
+    } : null;
+  return commit(codeName('TXN_TYPE', type), buildInOutLines(params), { bizDate, refNo, partner, memo, requestId, companyCode }, { allowNegative, before: check });
 }
 
 /** 창고 이동: 출발 창고 −, 도착 창고 + 를 한 거래로 */
@@ -355,12 +358,14 @@ export function postTransfer({ fromId, toId, items, bizDate, memo, requestId, al
  * lines = [줄번호…] 를 주면 그 줄만 취소(일괄 출고 중 손님 한 명의 주문 등). 없으면 아직 취소 안 된 줄 전부.
  * 창고 이동은 나가고 들어오는 줄이 짝이라 통째로만 취소. 재고가 마이너스가 되면 allowNegative 필요
  */
-export async function cancelTxn(txnId, reason, { allowNegative = false, lines: only = null, assetReturn = false, assetConvert = false, afterInLock = null, linked = false } = {}) {
+export async function cancelTxn(txnId, reason, { allowNegative = false, lines: only = null, assetReturn = false, assetConvert = false, afterInLock = null, beforeInLock = null, linked = false } = {}) {
   if (!String(reason || '').trim()) throw new ApiError('validation', '취소 사유를 입력해 주세요.');
   if (archivedYears().has(ledgerYearOf(txnId)) && !state.sheetTitles.includes(ledgerSheet(ledgerYearOf(txnId)))) {
     throw new ApiError('validation', `${ledgerYearOf(txnId)}년 거래는 보관 파일로 옮겨져 취소할 수 없습니다. 필요하면 올해 날짜로 반대 거래(입고·출고)를 등록해 주세요.`);
   }
   const result = await withLock('거래 취소', async () => {
+    // 연결된 기록(반품·검수·수리)이 그사이 바뀌었는지 취소 거래를 쓰기 "전에" 확인 → 재고만 되돌아가고 기록은 그대로인 반쪽 상태를 막음
+    if (beforeInLock) await beforeInLock();
     const sheet = ledgerSheet(ledgerYearOf(txnId));
     const original = await findTxn(txnId, { fresh: true });
     if (!original.length) throw new ApiError('validation', `${txnId} 거래를 찾을 수 없습니다.`);

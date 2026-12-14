@@ -25,7 +25,7 @@ export const PHASES = [
 ];
 export const phaseLabel = (k) => PHASES.find((p) => p[0] === k)?.[1] || k;
 
-const INSP_LABEL = { 정상: '정상', REPAIR: '수리 진행', REFURB: '리퍼 → 자산', MISSING_PART: '부품 빠짐 → 자산', ETC: '기타 → 자산', DISPOSED: '폐기', 수리필요: '수리 필요', 폐기: '폐기', 택배사인계: '택배사 인계' };
+const INSP_LABEL = { 정상: '정상', REPAIR: '수리로 보냄', REFURB: '리퍼 → 자산', MISSING_PART: '부품 빠짐 → 자산', ETC: '기타 → 자산', DISPOSED: '폐기', 수리필요: '수리 필요', 폐기: '폐기', 택배사인계: '택배사 인계' };
 /** 수리 건 → 보드 칸 (수리 대기 / 수리 진행)과 상태 글. hold = 파손 보상 신청 전 */
 function repairPhase(s, hold) {
   const st = stageOf(s);
@@ -86,7 +86,8 @@ function build({ rma, insps, repairs, assets, rentals, items }) {
     units.push(u); reg(u, it.code, rs.map((x) => x.id), qs.map((q) => q.id), ss.map((s) => s.id), as.map((a) => a.id));
   });
   // 3. 반품에서 오지 않은 리퍼·중고·전시 자산: 자산번호가 라벨 번호
-  assets.filter((a) => !usedAsset.has(a.id)).forEach((a) => {
+  // 되돌리기로 취소된 자산(판정 취소·판매 등록 취소 등)은 따로 떨어진 물건으로 보이지 않게
+  assets.filter((a) => !usedAsset.has(a.id) && !(a.state === '종료' && /취소/.test(a.closeReason || ''))).forEach((a) => {
     const u = { id: a.id, kind: codeName('ASSET_STATUS', a.status) || '자산', productId: a.productId, title: '', rma: null, insps: [], repairs: [], assets: [a], rentals: [], item: null, comp: null };
     units.push(u); reg(u, a.id);
   });
@@ -118,7 +119,7 @@ function statusOf(u) {
   if (waitInsp) return { phase: 'inspect', status: `검수 대기 · ${waitInsp.symptom || ''}`, next: [{ label: '검수 판정', href: `#/inspections?open=${waitInsp.id}` }] };
   if (u.rma) {
     const r = u.rma;
-    if (['입고대기', '보상신청'].includes(r.status) && !r.arrivedDate && r.status !== '취소') return { phase: 'pickup', status: `${r.status}${r.pickupDate ? ` · 회수 요청 ${r.pickupDate}` : ''}`, next: [{ label: '입고 처리', href: `#/returns?open=${r.id}` }] };
+    if (['입고대기', '보상신청'].includes(r.status) && !r.arrivedDate && r.status !== '취소') return { phase: 'pickup', status: `회수·입고 대기${r.pickupDate ? ` · 회수 요청 ${r.pickupDate}` : ''}`, next: [{ label: '입고 처리', href: `#/returns?open=${r.id}` }] };
     if (r.status === '입고완료' && r.condition === '정상') return { phase: 'done', status: `정상 입고 → ${whName(r.receivedWarehouseId)} 재고`, next: [{ label: '반품 건 보기', href: `#/returns?open=${r.id}` }] };
     // 불량 입고 뒤 끝난 건은 마지막 처리(수리 판매 등록·자산 종료·검수 판정)를 보여 줌
     const endAsset = u.assets.find((a) => a.state === '종료');
@@ -128,7 +129,7 @@ function statusOf(u) {
     const doneInsp = u.insps.filter((q) => q.status === '완료').pop();
     if (doneInsp) return { phase: 'done', status: `검수 끝 · ${INSP_LABEL[doneInsp.result] || doneInsp.result}`, next: [] };
     if (r.status === '입고완료') return { phase: 'done', status: '입고 완료', next: [{ label: '반품 건 보기', href: `#/returns?open=${r.id}` }] };
-    return { phase: 'done', status: r.status, next: [{ label: '반품 건 보기', href: `#/returns?open=${r.id}` }] };
+    return { phase: 'done', status: { 처리완료: '끝남 · 반품 처리 완료', 취소: '끝남 · 접수 취소', 입고대기: '회수·입고 대기' }[r.status] || r.status, next: [{ label: '반품 건 보기', href: `#/returns?open=${r.id}` }] };
   }
   const a = u.assets[0];
   return { phase: 'done', status: `종료 · ${a?.closeReason || ''}`, next: a ? [{ label: '자산 보기', href: `#/assets?open=${a.id}` }] : [] };
@@ -161,18 +162,25 @@ function eventsOf(u) {
     add(x.returnedDate, '반납', x.returnCondition || '', x.id);
     if (x.status === '취소') add(x.updatedAt, '대여 취소', `${(x.memo || '').split(' / ').pop()} · ${x.updatedBy || ''}`, x.id);
   });
+  // 고객 연락·반납일 연장 (메모 칸의 "날짜 연락함: …" 줄)
+  const contactLines = (text, ref) => String(text || '').split(' / ').forEach((ln) => {
+    const m = ln.match(/^(\d{4}-\d{2}-\d{2}) 연락함: (.*)$/);
+    if (m) add(m[1], /^반납일 /.test(m[2]) ? '반납일 연장' : '고객 연락', m[2], ref);
+  });
+  u.rentals.forEach((x) => contactLines(x.memo, x.id));
+  if (u.rma) contactLines(u.rma.progress, u.rma.id);
   u.insps.forEach((q) => {
     add(q.createdAt, '검수 대기 등록', q.symptom || '', q.id);
-    if (q.status === '완료') add(q.inspectedAt, '검수 판정', `${INSP_LABEL[q.result] || q.result}${q.inspector ? ` · ${q.inspector}` : ''}`, q.id);
+    if (q.status === '완료') add(q.inspectedAt, '검수 판정', [INSP_LABEL[q.result] || q.result, (q.memo || '').split(' / ')[0], q.inspector].filter(Boolean).join(' · '), q.id);
     if (q.status === '취소') add(q.updatedAt, '검수 취소 (입고 되돌림)', `${q.memo || ''} · ${q.updatedBy || ''}`, q.id);
     if (q.status === '대기' && /되돌림/.test(q.memo || '')) add(q.updatedAt, '검수 판정 되돌림', `${(q.memo || '').split(' / ').pop()} · ${q.updatedBy || ''}`, q.id);
   });
   u.repairs.forEach((s) => {
-    add(s.acceptDate || s.createdAt, '수리 접수', s.symptom || '', s.id);
+    add(s.acceptDate || s.createdAt, '수리 접수', [s.symptom, s.diagnosis && `진단: ${s.diagnosis}${s.partsNeed === 'Y' ? ' (부품 필요)' : s.partsNeed === 'N' ? ' (부품 필요 없음)' : ''}`].filter(Boolean).join(' · '), s.id);
     (state.repairParts || []).filter((p) => p.repairId === s.id).forEach((p) => { add(p.orderDate, '부품 발주', `${p.name} ${p.qty}개`, s.id); add(p.arrivedDate, '부품 도착', p.name, s.id); });
     if (s.status === '취소') add(s.updatedAt, '수리 취소 (판정 되돌림)', s.updatedBy || '', s.id);
     add(s.repairedDate, '수리 완료', [s.content, s.repairer].filter(Boolean).join(' · '), s.id);
-    if (['완료', '수리불가'].includes(s.status)) add(s.doneDate, s.status === '수리불가' ? '수리 불가' : '판매 처리', repairResultLabel(s.result), s.id);
+    if (['완료', '수리불가'].includes(s.status)) add(s.doneDate, s.status === '수리불가' ? '수리 불가' : '판매 등록', repairResultLabel(s.result), s.id);
   });
   u.assets.forEach((a) => {
     add(a.createdAt, '자산 등록', `${codeName('ASSET_STATUS', a.status)} · ${whName(a.warehouseId)}`, a.id);

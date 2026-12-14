@@ -40,3 +40,15 @@ export function periodRange(key) {
 }
 
 export const PERIOD_OPTIONS = [['today', '오늘'], ['7', '최근 7일'], ['30', '최근 30일'], ['90', '최근 90일'], ['month', '이번 달'], ['lastMonth', '지난 달'], ['year', '올해']];
+
+/**
+ * 종류 칩: 반품·교환·AS·대여·자산(리퍼·중고·전시) — 어느 화면에서나 같은 색 (상태 색 빨강·노랑·초록·파랑과 겹치지 않는 테두리 칩)
+ * 상태 칩 규칙: 급함 = danger(빨강) · 기다림 = warn(노랑) · 끝 = ok(초록) · 정보 = info(파랑) · 지난 것 = mute(회색)
+ */
+export function kindChip(kind) {
+  const k = String(kind || '');
+  const cls = k === '반품' || k === '반품교환' ? 'kind-ret' : k === '교환' ? 'kind-exc' : k === 'AS' ? 'kind-as' : k === '대여' ? 'kind-rent' : 'kind-asset';
+  const label = k === '반품교환' ? '반품·교환' : k;
+  return `<span class="chip kind ${cls}">${label.replace(/[<>&"]/g, '')}</span>`;
+}
+

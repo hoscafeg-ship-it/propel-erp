@@ -260,7 +260,7 @@ export default {
       <div class="page-head"><div><h2>제품</h2><p>제품 기본정보와 안전재고를 관리합니다. 제품은 삭제하지 않고 사용 중지합니다.</p></div>
         <span class="spacer"></span>
         <button class="btn" data-act="bulk">엑셀 일괄 수정</button>
-        <button class="btn" data-act="csv">엑셀 다운로드</button>
+        <button class="btn" data-act="csv">엑셀 내보내기</button>
         <button class="btn" data-act="print">인쇄</button>
         <button class="btn" data-act="newacc">악세사리 등록</button>
         <button class="btn primary" data-act="new">제품 등록</button></div>

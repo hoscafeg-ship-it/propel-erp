@@ -60,7 +60,10 @@ export function openModal({ title, body = '', actions = [{ label: '닫기' }], w
   dlg.addEventListener('close', () => dlg.remove());
   document.body.append(dlg);
   dlg.showModal();
-  bodyEl.querySelector('input, select, textarea')?.focus();
+  // 처음 열 때: 글자 칸에만 커서 (라디오에 초록 테두리가 생겨 이미 고른 것처럼 보이지 않게). 휴대폰은 키보드가 바로 뜨지 않게 커서 없음
+  const first = bodyEl.querySelector('[autofocus]') || bodyEl.querySelector('input:not([type=radio]):not([type=checkbox]):not([type=file]):not([type=hidden]), select, textarea');
+  if (first && !document.body.classList.contains('mobile-mode') && (first.hasAttribute('autofocus') || !first.closest('.uv'))) first.focus(); // 물건 카드는 읽는 창이라 커서 없음
+  else { dlg.tabIndex = -1; dlg.focus(); } // × 버튼에 초록 테두리가 생기지 않게 창 자체에
   return { dialog: dlg, body: bodyEl, close, setError };
 }
 

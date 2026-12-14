@@ -21,15 +21,19 @@ async function fresh(sheet, id, label) {
   if (!cur) throw new ApiError('validation', `${label} ${id}을(를) 찾을 수 없습니다.`);
   return cur;
 }
-/** 재고 거래가 있으면 그 취소와 함께(같은 잠금 안에서), 없으면 잠금만 걸고 기록을 고침 */
-async function withTxn(txnId, label, reason, allowNegative, fn) {
+/**
+ * 재고 거래가 있으면 그 취소와 함께(같은 잠금 안에서), 없으면 잠금만 걸고 기록을 고침.
+ * check = 잠금을 잡은 뒤, 재고를 건드리기 전에 부르는 확인 (다른 사람이 그사이 바꿨는지) — 실패하면 아무것도 안 바뀜
+ */
+async function withTxn(txnId, label, reason, allowNegative, fn, check = null) {
   if (txnId) {
     let out = null;
-    await cancelTxn(txnId, `${label}: ${reason}`, { linked: true, allowNegative, afterInLock: async (res) => { out = await fn(res.txnId); } });
+    await cancelTxn(txnId, `${label}: ${reason}`, { linked: true, allowNegative, beforeInLock: check, afterInLock: async (res) => { out = await fn(res.txnId); } });
     return out;
   }
-  return withLock(label, () => fn(''));
+  return withLock(label, async () => { if (check) await check(); return fn(''); });
 }
+const changed = (what) => new ApiError('conflict', `다른 사용자가 먼저 이 ${what}을(를) 바꿨습니다. 아무것도 바꾸지 않았습니다. 새로고침한 뒤 다시 해 주세요.`);
 const done = async (kind, sheet, id, msg) => {
   state.rma = null; state.inspections = null; state.repairs = null; state.repairParts = null; state.assets = null;
   notifyStateChange();
@@ -41,7 +45,13 @@ async function closeResultAssets(ids, reason, label) {
   for (const id of ids) {
     const a = assets.find((x) => x.id === id);
     if (!a) continue;
-    if (a.state === '종료' && ['폐기', '택배사 인계'].includes(a.closeReason)) continue; // 폐기·택배사 인계는 자산도 이미 종료 상태
+    if (a.state === '종료' && ['폐기', '택배사 인계'].includes(a.closeReason)) { // 이미 종료된 폐기·인계 자산 → "취소"로 표시 (유령 자산이 남지 않게)
+      const next = { ...a, closeReason: `${label} (${a.closeReason}였음)`, updatedAt: nowString(), updatedBy: who(), version: (a.version || 0) + 1 };
+      await table.writeRow(SHEET.ASSETS, a._row, next);
+      await table.append(SHEET.ASSET_HISTORY, [historyRow(a, label, a, next, reason)]);
+      if (state.assets) state.assets = state.assets.map((x) => (x.id === next.id ? next : x));
+      continue;
+    }
     if (a.state !== '보유') throw new ApiError('validation', `자산 ${id}이(가) 이미 ${a.closeReason || '처리'}되어 되돌릴 수 없습니다. 자산 화면에서 먼저 되돌려 주세요.`);
     await updateAssetInLock(id, { state: '종료', closedAt: nowString(), closeReason: label }, label, reason);
   }
@@ -61,7 +71,6 @@ export async function undoReceive(rma, reason, { allowNegative = false } = {}) {
   }
   const saved = await withTxn(cur0.receiveTxnId, `입고 되돌리기 ${rma.id}`, reason, allowNegative, async () => {
     const cur = await fresh(SHEET.RMA, rma.id, '반품·교환 건');
-    if (cur.version !== cur0.version) throw new ApiError('conflict', '다른 사용자가 먼저 이 건을 바꿨습니다. 새로고침해 주세요.');
     if (qIds.length) {
       const qs = (await table.read(SHEET.INSPECTIONS)).filter((q) => qIds.includes(q.id));
       for (const q of qs) await table.writeRow(SHEET.INSPECTIONS, q._row, bump(q, { status: '취소', memo: note(q.memo, `입고 되돌림: ${reason}`) }));
@@ -72,6 +81,11 @@ export async function undoReceive(rma, reason, { allowNegative = false } = {}) {
     });
     await table.writeRow(SHEET.RMA, cur._row, next);
     return next;
+  }, async () => {
+    const cur = await fresh(SHEET.RMA, rma.id, '반품·교환 건');
+    if (cur.version !== cur0.version) throw changed('반품·교환 건');
+    // 그사이 다른 사람이 검수 판정을 했으면 멈춤 (판정 재고·자산이 남은 채 입고만 되돌아가지 않게)
+    if (qIds.length && (await table.read(SHEET.INSPECTIONS)).some((q) => qIds.includes(q.id) && q.status === '완료')) throw new ApiError('conflict', '그사이 다른 사용자가 검수 판정을 했습니다. 판정을 먼저 되돌려 주세요. 아무것도 바꾸지 않았습니다.');
   });
   await done('반품교환', '반품교환', rma.id, `입고 되돌리기: ${reason}`);
   return saved;
@@ -107,12 +121,19 @@ export async function undoInspection(insp, reason, { allowNegative = false } = {
   }
   const saved = await withTxn(q0.result === '정상' ? q0.resultTxnId : '', `검수 판정 되돌리기 ${insp.id}`, reason, allowNegative, async () => {
     const q = await fresh(SHEET.INSPECTIONS, insp.id, '검수');
-    if (q.version !== q0.version) throw new ApiError('conflict', '다른 사용자가 먼저 이 검수를 바꿨습니다. 새로고침해 주세요.');
     if (repair) { const r = await fresh(SHEET.REPAIRS, repair.id, '수리 건'); await table.writeRow(SHEET.REPAIRS, r._row, bump(r, { status: '취소', memo: note(r.memo, `검수 판정 되돌림: ${reason}`) })); }
     if (q.resultAssetId && q.result !== '정상') await closeResultAssets(String(q.resultAssetId).split(','), reason, '판정 취소');
     const next = bump(q, { status: '대기', result: '', resultTxnId: '', resultAssetId: '', repairId: '', inspectedAt: '', inspector: '', memo: note(q.memo, `판정(${q0.result}) 되돌림: ${reason}`) });
     await table.writeRow(SHEET.INSPECTIONS, q._row, next);
     return next;
+  }, async () => {
+    const q = await fresh(SHEET.INSPECTIONS, insp.id, '검수');
+    if (q.version !== q0.version) throw changed('검수');
+    if (repair) { // 그사이 수리대에서 진행(부품·수리 완료)했으면 멈춤
+      const r = await fresh(SHEET.REPAIRS, repair.id, '수리 건');
+      const parts = (await table.read(SHEET.REPAIR_PARTS)).filter((p) => p.repairId === r.id && p.state !== '취소');
+      if (r.status !== '진행' || r.version !== repair.version || parts.length) throw new ApiError('conflict', `그사이 수리 ${r.id}가 진행됐습니다 (진단·부품·수리 완료). 아무것도 바꾸지 않았습니다. 수리 화면에서 먼저 정리해 주세요.`);
+    }
   });
   await done('검수', '검수', insp.id, `판정 ${q0.result} 되돌리기: ${reason}`);
   return saved;
@@ -127,13 +148,13 @@ export async function undoRepairComplete(repair, reason, { allowNegative = false
   const useTxn = parts0[0]?.useTxnId || '';
   const saved = await withTxn(useTxn, `수리 완료 되돌리기 ${repair.id}`, reason, allowNegative, async () => {
     const r = await fresh(SHEET.REPAIRS, repair.id, '수리 건');
-    if (r.version !== r0.version) throw new ApiError('conflict', '다른 사용자가 먼저 이 수리 건을 바꿨습니다. 새로고침해 주세요.');
     const parts = (await table.read(SHEET.REPAIR_PARTS)).filter((p) => p.repairId === r.id && p.state === '사용' && p.useTxnId === useTxn && useTxn);
     for (const p of parts) await table.writeRow(SHEET.REPAIR_PARTS, p._row, bump(p, { state: '재고', useTxnId: '' }));
-    const next = bump(r, { status: '진행', repairedDate: '', partsCost: 0, laborCost: 0, memo: note(r.memo, `수리 완료 되돌림: ${reason}`) });
+    // 공임은 남겨 둠 (다시 수리 완료할 때 그대로 채워짐 → 보상 청구·손실 계산에서 빠지지 않게)
+    const next = bump(r, { status: '진행', repairedDate: '', partsCost: 0, memo: note(r.memo, `수리 완료 되돌림: ${reason}`) });
     await table.writeRow(SHEET.REPAIRS, r._row, next);
     return next;
-  });
+  }, async () => { const r = await fresh(SHEET.REPAIRS, repair.id, '수리 건'); if (r.version !== r0.version) throw changed('수리 건'); });
   await done('수리', '수리', repair.id, `수리 완료 되돌리기: ${reason}`);
   return saved;
 }
@@ -146,12 +167,19 @@ export async function undoRepairFinish(repair, reason, { allowNegative = false }
   if (r0.sourceType === '대여') throw new ApiError('validation', '대여 장비 수리 결과는 대여 화면에서 장비 상태를 바로 바꿔 주세요.');
   const saved = await withTxn(r0.result === '정상' ? r0.resultTxnId : '', `판매 처리 되돌리기 ${repair.id}`, reason, allowNegative, async () => {
     const r = await fresh(SHEET.REPAIRS, repair.id, '수리 건');
-    if (r.version !== r0.version) throw new ApiError('conflict', '다른 사용자가 먼저 이 수리 건을 바꿨습니다. 새로고침해 주세요.');
-    if (r.resultAssetId && r.result !== '정상') await closeResultAssets(String(r.resultAssetId).split(','), reason, '판매 처리 취소');
-    const next = bump(r, { status: r.repairedDate ? '수리완료' : '진행', result: '', doneDate: '', resultTxnId: '', resultAssetId: '', memo: note(r.memo, `판매 처리(${r0.result}) 되돌림: ${reason}`) });
+    if (r.resultAssetId && r.result !== '정상') await closeResultAssets(String(r.resultAssetId).split(','), reason, r.status === '수리불가' ? '수리 불가 취소' : '판매 등록 취소');
+    // 수리 불가 때 함께 뺀 부품 줄(발주 전·재고 사용 예정)을 원래 상태로
+    if (r.status === '수리불가') {
+      const gone = (await table.read(SHEET.REPAIR_PARTS)).filter((p) => p.repairId === r.id && p.state === '취소' && /수리 불가로 취소/.test(p.memo || ''));
+      for (const p of gone) {
+        const was = (String(p.memo).match(/수리 불가로 취소 \(원래: ([^)]+)\)/) || [])[1] || '발주필요';
+        await table.writeRow(SHEET.REPAIR_PARTS, p._row, bump(p, { state: was, memo: note(String(p.memo).replace(/\s*\/?\s*수리 불가로 취소( \(원래: [^)]+\))?/, ''), '수리 불가 되돌림으로 다시 살림') }));
+      }
+    }
+    const next = bump(r, { status: r.repairedDate ? '수리완료' : '진행', result: '', doneDate: '', resultTxnId: '', resultAssetId: '', memo: note(r.memo, `${r0.status === '수리불가' ? '수리 불가' : '판매 등록'}(${r0.result}) 되돌림: ${reason}`) });
     await table.writeRow(SHEET.REPAIRS, r._row, next);
     return next;
-  });
+  }, async () => { const r = await fresh(SHEET.REPAIRS, repair.id, '수리 건'); if (r.version !== r0.version) throw changed('수리 건'); });
   await done('수리', '수리', repair.id, `판매 처리 되돌리기: ${reason}`);
   return saved;
 }
@@ -224,14 +252,14 @@ export async function undoAssetSale(asset, reason) {
 /** 반품·교환 "처리완료" 되돌리기 → 다시 진행 중 (입고했으면 입고완료, 아니면 입고대기) */
 export async function undoCompleteRma(rma, reason) {
   need(reason);
-  const saved = await withLock('처리완료 되돌리기', async () => {
+  const saved = await withLock('처리 완료 되돌리기', async () => {
     const cur = await fresh(SHEET.RMA, rma.id, '반품·교환 건');
     if (cur.status !== '처리완료') throw new ApiError('validation', '처리완료된 건만 되돌릴 수 있습니다.');
     const next = bump(cur, { status: cur.arrivedDate ? '입고완료' : '입고대기', doneDate: '', progress: note(cur.progress, `처리완료 되돌림: ${reason}`) });
     await table.writeRow(SHEET.RMA, cur._row, next);
     return next;
   });
-  await done('반품교환', '반품교환', rma.id, `처리완료 되돌리기: ${reason}`);
+  await done('반품교환', '반품교환', rma.id, `처리 완료 되돌리기: ${reason}`);
   return saved;
 }
 
@@ -289,10 +317,10 @@ export function lastUndo(u) {
   }
   u.assets.filter((a) => a.state === '종료' && a.closeReason === '판매').forEach((a) => add(a.updatedAt, `판매 취소 (${a.id} → 다시 보유)`, (why) => undoAssetSale(a, why)));
   const r = u.rma;
-  if (r && r.status === '처리완료') add(r.updatedAt, '처리완료 되돌리기 (→ 다시 진행 중)', (why) => undoCompleteRma(r, why));
+  if (r && r.status === '처리완료') add(r.updatedAt, '처리 완료 되돌리기 (→ 다시 진행 중)', (why) => undoCompleteRma(r, why));
   const repair = [...u.repairs].reverse().find((s) => s.status !== '취소');
   const repairLocked = repair && repair.status === '진행' && (state.repairParts || []).some((p) => p.repairId === repair.id && p.state !== '취소');
-  if (repair && ['완료', '수리불가'].includes(repair.status)) add(repair.updatedAt, `판매 처리 되돌리기 (${repair.id} → ${repair.repairedDate ? '판매 등록 대기' : '수리 진행'})`, (why, o) => undoRepairFinish(repair, why, o));
+  if (repair && ['완료', '수리불가'].includes(repair.status)) add(repair.updatedAt, `${repair.status === '수리불가' ? '수리 불가' : '판매 등록'} 되돌리기 (${repair.id} → ${repair.repairedDate ? '판매 등록 대기' : '수리 진행'})`, (why, o) => undoRepairFinish(repair, why, o));
   else if (repair && repair.status === '수리완료') add(repair.updatedAt, `수리 완료 되돌리기 (${repair.id} → 수리 진행)`, (why, o) => undoRepairComplete(repair, why, o));
   else if (!repairLocked) {
     const judged = [...u.insps].reverse().find((q) => q.status === '완료');

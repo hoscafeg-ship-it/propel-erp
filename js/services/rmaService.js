@@ -15,7 +15,7 @@ import { nowString, dateString, cleanPersonName } from '../utils/formatter.js';
 import { formatSeqId } from '../utils/idGenerator.js';
 import { resolve } from './dictionaryService.js';
 import { translateKoToEn } from './translateService.js';
-import { assertNotHeld } from './compensationService.js';
+import { assertNotHeld, compHold } from './compensationService.js';
 
 /** 사유가 '불량'이고 상세사유가 있으면 영어로 */
 export const DEFECT_REASON = 'RR02';
@@ -117,8 +117,8 @@ export async function createRma(input) {
   return saved;
 }
 
-async function saveRma(rma, label, change) {
-  const saved = await withLock(label, async () => {
+async function saveRma(rma, labelOf, change) {
+  const saved = await withLock(typeof labelOf === 'function' ? '내용 수정' : labelOf, async () => {
     const cur = await freshRow(SHEET.RMA, rma, '반품·교환 건');
     const patch = await change(cur);
     const next = { ...cur, ...patch, updatedAt: nowString(), updatedBy: who(), version: cur.version + 1 };
@@ -129,6 +129,7 @@ async function saveRma(rma, label, change) {
   if (state.rma) state.rma = state.rma.map((x) => (x.id === saved.id ? saved : x));
   if (saved.inspectionId) state.inspections = null;
   notifyStateChange();
+  const label = typeof labelOf === 'function' ? labelOf() : labelOf;
   await writeLog('반품교환', '반품교환', saved.id, `${label} → ${saved.status}`);
   return saved;
 }
@@ -140,12 +141,19 @@ export async function updateRmaInfo(rma, raw) {
   const code = raw.reasonCode ?? rma.reasonCode; const reason = String(raw.reason ?? rma.reason).trim();
   const enTouched = raw.reasonEn !== undefined && String(raw.reasonEn).trim() !== String(rma.reasonEn || '').trim();
   if (code === DEFECT_REASON && reason && !enTouched && (reason !== String(rma.reason).trim() || !rma.reasonEn)) raw = { ...raw, reasonEn: await translateKoToEn(reason) };
-  return saveRma(rma, '내용 수정', async (cur) => {
+  let label = '내용 수정';
+  return saveRma(rma, () => label, async (cur) => {
     const patch = {};
     EDITABLE.forEach((k) => { if (raw[k] !== undefined) patch[k] = k === 'qty' ? Math.max(1, Math.floor(Number(raw[k]) || 1)) : String(raw[k]).trim(); });
     if (patch.type && !RMA_TYPES.includes(patch.type)) throw new ApiError('validation', '구분이 올바르지 않습니다.');
     if (patch.qty && patch.qty !== cur.qty && (cur.receiveTxnId || cur.inspectionId)) throw new ApiError('validation', '이미 입고 처리한 건은 수량을 바꿀 수 없습니다.');
     if (patch.productName && patch.productName !== cur.productName && !cur.productId) patch.productId = resolve(patch.productName).product?.id || '';
+    // 파손 사유를 다른 사유로 바꾸면 택배사 보상 보류가 풀림 → 확인을 받은 경우만, 이력에 남김
+    if (patch.reasonCode && patch.reasonCode !== cur.reasonCode && compHold(cur)) {
+      if (!raw.releaseHold) throw new ApiError('validation', '파손 사유를 바꾸면 택배사 보상 신청 전 보류(수리·폐기 금지)가 풀립니다. 정말 바꾸려면 확인 창에서 "사유 바꾸기"를 눌러 주세요.');
+      label = `내용 수정 · 파손 사유 → ${codeName('RETURN_REASON', patch.reasonCode)} (보상 보류 풀림)`;
+      patch.compMemo = [cur.compMemo, `${dateString()} 파손 사유를 바꿔 보류 풀림 (${who()})`].filter(Boolean).join(' / ').slice(0, 500);
+    }
     return patch;
   });
 }
@@ -160,12 +168,16 @@ export function receiveRma(rma, { warehouseId, condition, symptom, arrivedDate, 
     if (!pid) throw new ApiError('validation', '어떤 제품인지 모델코드를 정해 주세요.');
     const base = { arrivedDate: arrivedDate || dateString(), receivedWarehouseId: warehouseId, condition, productId: pid, status: cur.status === '보상신청' ? cur.status : '입고완료' };
     if (condition === '정상') {
+      assertNotHeld(cur, '정상 입고'); // 파손 건: 택배사가 확인하기 전에 팔 수 있는 재고가 되지 않게 (불량 → 검수 대기는 됨)
       const res = await commitInLock([{
         type: cur.type === '교환' ? 'IN_EXCHANGE' : 'IN_RETURN', productId: pid, warehouseId, qty: cur.qty,
         companyCode: cur.companyCode, taskNo: cur.id, refNo: cur.orderNo, partner: cur.channel, memo: `${cur.type} 입고 (${codeName('RETURN_REASON', cur.reasonCode)})`,
-      }], { memo: `${cur.type} 입고 ${cur.id}` }, { allowInactive: true });
+      }], { memo: `${cur.type} 입고 ${cur.id}`, requestId: `rma-in:${cur.id}:v${cur.version}` }, { allowInactive: true });
       return { ...base, receiveTxnId: res.txnId, disposition: cur.disposition || `${state.warehouses.find((w) => w.id === warehouseId)?.name || ''} 재고로 입고` };
     }
+    // 다시 누른 경우: 방금 만들다 만 검수 대기 건이 있으면 그대로 씀 (같은 물건이 검수 대기에 두 번 생기지 않게)
+    const left = (await table.read(SHEET.INSPECTIONS)).filter((q) => q.sourceType === '반품교환' && q.sourceId === cur.id && q.status === '대기' && String(q.createdAt) >= String(cur.updatedAt || ''));
+    if (left.length >= cur.qty) return { ...base, inspectionId: left.slice(0, cur.qty).map((x) => x.id).join(','), disposition: cur.disposition || '불량 → 검수 대기' };
     const first = await reserveSequence('마지막검수번호', cur.qty);
     const now = nowString();
     const rows = Array.from({ length: cur.qty }, (_, i) => ({
@@ -353,10 +365,10 @@ export function exportRmaSheets(list) {
 
 // ---------- 검수 ----------
 export const INSPECTION_RESULTS = [
-  ['정상', '정상 (일반재고로)'], ['REPAIR', '수리 진행 (부품 발주·수리 → 판매)'], ['REFURB', '리퍼 → 자산'], ['MISSING_PART', '부품 빠짐 → 자산'], ['ETC', '기타 → 자산'], ['DISPOSED', '폐기'],
+  ['정상', '정상 (일반재고로)'], ['REPAIR', '수리로 보내기 (진단·부품·수리 → 판매 등록)'], ['REFURB', '리퍼 → 자산'], ['MISSING_PART', '부품 빠짐 → 자산'], ['ETC', '기타 → 자산'], ['DISPOSED', '폐기'],
   ['택배사인계', '택배사에 넘김 (전액 보상 · 재고에 안 잡힘)'],
 ];
-export const RENTAL_INSPECTION_RESULTS = [['정상', '정상 (다시 대여 가능)'], ['REPAIR', '수리 진행 (부품 발주·수리 → 다시 대여)'], ['수리필요', '수리 필요 (대여 중지만)'], ['폐기', '폐기']];
+export const RENTAL_INSPECTION_RESULTS = [['정상', '정상 (다시 대여 가능)'], ['REPAIR', '수리로 보내기 (부품·수리 → 다시 대여)'], ['수리필요', '대여만 멈춤 (수리 기록 없이, 나중에 정함)'], ['폐기', '폐기']];
 
 export async function resolveInspection(insp, { result, warehouseId, memo }) {
   if (insp.status !== '대기') throw new ApiError('validation', '이미 검수를 마친 건입니다.');
@@ -366,10 +378,11 @@ export async function resolveInspection(insp, { result, warehouseId, memo }) {
   const saved = await withLock('검수', async () => {
     const cur = await freshRow(SHEET.INSPECTIONS, insp, '검수');
     const wh = warehouseId || cur.warehouseId;
-    // 파손 건은 택배사 보상을 신청(또는 보상 안 함)한 뒤에만 폐기·택배사 인계
-    if (!rental && ['DISPOSED', '택배사인계'].includes(result)) {
+    // 파손 건은 택배사 보상을 신청(또는 보상 안 함)한 뒤에만 "수리 진행" 말고 다른 판정 (정상 재고·리퍼 자산·폐기·인계)
+    if (!rental && result !== 'REPAIR') {
       const rma = (await table.read(SHEET.RMA)).find((r) => r.id === cur.sourceId);
-      if (rma) assertNotHeld(rma, result === 'DISPOSED' ? '폐기' : '택배사에 인계');
+      const what = { 정상: '정상 판정 (재고 입고)', DISPOSED: '폐기', 택배사인계: '택배사에 인계' }[result] || `${INSPECTION_RESULTS.find(([k]) => k === result)?.[1] || result} 판정`;
+      if (rma) assertNotHeld(rma, what);
     }
     const patch = { status: '완료', result, inspectedAt: nowString(), inspector: who(), memo: memo || '' };
     if (result === 'REPAIR') {
@@ -391,15 +404,17 @@ export async function resolveInspection(insp, { result, warehouseId, memo }) {
       const res = await commitInLock([{
         type: rma?.type === '교환' ? 'IN_EXCHANGE' : 'IN_RETURN', productId: cur.productId, warehouseId: wh, qty: 1,
         companyCode: rma?.companyCode || '', taskNo: cur.id, refNo: rma?.orderNo || '', memo: `검수 정상 ${cur.id}`,
-      }], { memo: `검수 정상 ${cur.id}` }, { allowInactive: true });
+      }], { memo: `검수 정상 ${cur.id}`, requestId: `insp:${cur.id}:v${cur.version}` }, { allowInactive: true });
       patch.resultTxnId = res.txnId;
     } else {
       const handover = result === '택배사인계';
-      const [asset] = await registerAssetsInLock({
+      const { leftoverAssets } = await import('./repairService.js');
+      const left = await leftoverAssets(cur.id, cur.updatedAt); // 다시 누른 경우: 방금 만든 자산을 그대로
+      const [asset] = left.length ? left : await registerAssetsInLock({
         productId: cur.productId, warehouseId: wh, status: handover ? 'ETC' : result, qty: 1, source: 'INSPECTION', sourceRef: cur.id, identifier: `${cur.sourceId} 검수${handover ? ' 택배사 인계' : ''}`, reason: memo || cur.symptom,
       });
-      if (result === 'DISPOSED') await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '폐기' }, '폐기 종료', memo);
-      if (handover) await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '택배사 인계' }, '택배사 인계', memo);
+      if (result === 'DISPOSED' && asset.state !== '종료') await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '폐기' }, '폐기 종료', memo);
+      if (handover && asset.state !== '종료') await updateAssetInLock(asset.id, { state: '종료', closedAt: nowString(), closeReason: '택배사 인계' }, '택배사 인계', memo);
       patch.resultAssetId = asset.id;
     }
     const next = { ...cur, ...patch, updatedAt: nowString(), updatedBy: who(), version: cur.version + 1 };

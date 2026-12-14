@@ -193,7 +193,7 @@ function renderOpening(box) {
 }
 
 async function renderHistory(box) {
-  box.innerHTML = '<div class="card"><div class="card-head"><h3>조정 이력</h3><span class="spacer"></span><button class="btn sm" data-csv>엑셀 다운로드</button></div><div data-table><div class="loading"><div class="spinner"></div></div></div></div>';
+  box.innerHTML = '<div class="card"><div class="card-head"><h3>조정 이력</h3><span class="spacer"></span><button class="btn sm" data-csv>엑셀 내보내기</button></div><div data-table><div class="loading"><div class="spinner"></div></div></div></div>';
   try {
     const rows = await listAdjustments();
     let page = 1;

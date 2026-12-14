@@ -184,6 +184,7 @@ export function renderHeader(el, { onSignOut, onMobile }) {
 /** 맨 위 제목: 묶음 화면이면 묶음 이름(출고·재고 …), 아래 탭이 그 안의 화면. 브라우저 탭 제목은 화면 이름 */
 export function setHeaderTitle(el, title) {
   const h = el.querySelector('[data-title]');
-  if (h) h.textContent = document.body.dataset.navGroup || title;
+  const group = document.body.dataset.navGroup;
+  if (h) h.textContent = group && group !== title && !String(title).startsWith(group) ? `${group} · ${title}` : group || title; // 예) 물건 추적 · 수리
   document.title = `${title} · PROPEL ERP`;
 }

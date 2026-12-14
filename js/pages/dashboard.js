@@ -67,7 +67,7 @@ export default {
     el.innerHTML = `
       <div class="page-head"><div><h2>오늘 할 일</h2><p>${escapeHtml(state.db?.title || '')} · ${state.loadedAt ? `${state.loadedAt.toLocaleTimeString('ko-KR')} 기준` : ''}</p></div></div>
       <div class="quick-actions">
-        <a class="qa primary" href="#/transactions?tab=orders"><strong>주문 파일 출고</strong><span>카페24 파일 올리기</span></a>
+        <a class="qa" href="#/transactions?tab=orders"><strong>주문 파일 출고</strong><span>카페24 파일 올리기</span></a>
         <a class="qa" href="#/transactions?tab=out"><strong>직접 출고</strong><span>소매·수리·교환</span></a>
         <a class="qa" href="#/transactions?tab=in"><strong>입고</strong><span>스캔·모델코드</span></a>
         <a class="qa" href="#/transactions?tab=detail"><strong>주문 조회</strong><span>반품·교환 접수</span></a>
@@ -83,7 +83,6 @@ export default {
       <div class="kpis">
         <div class="card kpi click" data-go="#/inventory" title="재고관리로 이동"><div class="label">총 재고 수량</div><div class="value num">${fmtNumber(totalStock())}</div><div class="sub">일반재고, 전체 창고 합계</div></div>
         <div class="card kpi click" data-go="#/products" title="제품관리로 이동"><div class="label">전체 제품 수</div><div class="value num">${fmtNumber(activeProducts.length)}</div><div class="sub">사용 중 · 중지 ${fmtNumber(state.products.length - activeProducts.length)}</div></div>
-        <div class="card kpi click ${low.length ? 'alert' : ''}" data-pop="low" title="부족 품목 보기"><div class="label">안전재고 미달</div><div class="value num">${fmtNumber(low.length)}</div><div class="sub">전체 기준 ${fmtNumber(totalLow)} · 기준창고 ${fmtNumber(baseLow)}</div></div>
         <div class="card kpi click" data-pop="IN" title="오늘 입고 보기"><div class="label">오늘 입고</div><div class="value num" data-k="in">–</div><div class="sub" data-k="insub">개</div></div>
         <div class="card kpi click" data-pop="OUT" title="오늘 출고 보기"><div class="label">오늘 출고</div><div class="value num" data-k="out">–</div><div class="sub" data-k="outsub">개</div></div>
       </div>

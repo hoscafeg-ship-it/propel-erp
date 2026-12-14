@@ -5,6 +5,7 @@ import { escapeHtml, fmtNumber } from '../utils/formatter.js';
 import { toast, confirmDialog } from '../components/modal.js';
 import { loadAll, ensureStructure, backupDb, ledgerSheetsAvailable, addCode, updateCode, getSetting, setSetting } from '../services/dbService.js';
 import { translateDetailed } from '../services/translateService.js';
+import { sharedPhotoFolder, SHARED_FOLDER_SETTING } from '../services/compensationService.js';
 import { sheetsApi } from '../services/api.js';
 import { openModal } from '../components/modal.js';
 import { archiveStatus, previewArchive, archiveYear, archiveUrl, CELL_LIMIT } from '../services/archiveService.js';
@@ -43,6 +44,7 @@ export default {
         <div style="display:flex;gap:8px;align-items:flex-start;max-width:760px"><input class="input" data-ai-sample value="전원이 안 들어오고 모터에서 탄 냄새가 남, 호스 연결부 누수"><button class="btn primary" type="button" data-ai-test>번역 시험</button></div>
         <div data-ai-result class="td-sub" style="margin-top:8px"></div>
       </div></div>
+      <div class="card"><div class="card-head"><h3>파손 사진 공용 폴더</h3></div><div class="card-body" data-photofolder></div></div>
       <div class="card"><div class="card-head"><h3>연도별 보관</h3></div><div class="card-body" data-archive>
         <div class="loading"><div class="spinner"></div>파일 크기를 확인하는 중</div>
       </div></div>
@@ -65,6 +67,40 @@ export default {
         <button class="btn sm" data-act="renameco" data-code="${escapeHtml(c.code)}">이름 저장</button><button class="btn sm" data-act="toggleco" data-code="${escapeHtml(c.code)}">${c.active === 'N' ? '다시 사용' : '사용 중지'}</button></div>`).join('');
     };
     drawCompanies();
+    // ---------- 파손 사진 공용 폴더 ----------
+    const pf = el.querySelector('[data-photofolder]');
+    const PICKED = (id) => `propel.photoFolderPicked.${state.user?.email || ''}.${id}`;
+    const drawPhotoFolder = () => {
+      const f = sharedPhotoFolder();
+      let picked = false; try { picked = !!(f && localStorage.getItem(PICKED(f.id))); } catch { /* 모름 */ }
+      const key = getSetting('Google API 키 (파일 선택용)');
+      pf.innerHTML = `<p class="td-sub" style="margin-top:0">택배사 보상용 파손 사진(외박스·송장·파손 부위)을 모아 둘 폴더입니다. 비워 두면 사진은 <b>올린 직원의 드라이브</b>에 따로 쌓여, 그 직원 계정이 없어지면 증거 사진도 사라집니다.<br>
+        ① 사장님 구글 드라이브에 폴더를 하나 만들고(예: "PROPEL 파손 사진") 직원 계정을 <b>편집자</b>로 공유 → ② 직원마다 <b>자기 계정으로</b> 이 화면에서 "폴더 고르기"를 한 번 누릅니다 (구글 보안 때문에 계정마다 한 번).</p>
+        <dl class="dl"><dt>지금 폴더</dt><dd>${f ? `<b>${escapeHtml(f.name || f.id)}</b> ${picked ? '<span class="chip ok">이 계정 연결됨</span>' : '<span class="chip warn">이 계정은 아직 안 고름</span>'}` : '<span class="td-sub">정하지 않음 (각자 드라이브)</span>'}</dd></dl>
+        ${key ? '' : `<label class="field" style="max-width:420px"><span>Google API 키 (파일 선택용, 하역일정과 같은 키)</span><input class="input" data-pf-key placeholder="AIza…" autocomplete="off"></label>`}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn primary" type="button" data-pf-pick>${f ? '폴더 고르기 (이 계정)' : '폴더 고르기'}</button>${f ? '<button class="btn" type="button" data-pf-clear>공용 폴더 쓰지 않기</button>' : ''}</div>`;
+    };
+    drawPhotoFolder();
+    pf.addEventListener('click', async (e) => {
+      const pick = e.target.closest('[data-pf-pick]'); const clear = e.target.closest('[data-pf-clear]');
+      if (!pick && !clear) return;
+      try {
+        if (clear) {
+          if (!(await confirmDialog('공용 폴더를 쓰지 않고, 앞으로 올리는 사진은 각자 드라이브에 올립니다. 이미 올린 사진은 그대로입니다.', { title: '공용 폴더 쓰지 않기', confirmLabel: '쓰지 않기' }))) return;
+          await setSetting(SHARED_FOLDER_SETTING, ''); drawPhotoFolder(); toast('공용 폴더를 쓰지 않습니다.', 'success'); return;
+        }
+        const keyInput = pf.querySelector('[data-pf-key]');
+        if (keyInput?.value.trim()) await setSetting('Google API 키 (파일 선택용)', keyInput.value.trim());
+        const { pickDriveFile } = await import('../components/drivePicker.js');
+        const f = await pickDriveFile({ apiKey: getSetting('Google API 키 (파일 선택용)'), title: '파손 사진 공용 폴더 고르기', folders: true });
+        if (!f) return;
+        const cur = sharedPhotoFolder();
+        if (cur && cur.id !== f.id && !(await confirmDialog(`공용 폴더를 "${cur.name || cur.id}"에서 "${f.name}"(으)로 바꿉니다. 다른 직원들도 새 폴더를 한 번씩 골라야 합니다.`, { title: '공용 폴더 바꾸기', confirmLabel: '바꾸기' }))) return;
+        if (!cur || cur.id !== f.id) await setSetting(SHARED_FOLDER_SETTING, `${f.id}|${f.name}`);
+        try { localStorage.setItem(PICKED(f.id), '1'); } catch { /* 표시만 못 함 */ }
+        drawPhotoFolder(); toast(`"${f.name}" 폴더를 이 계정에 연결했습니다. 이제 파손 사진은 이 폴더에 올라갑니다.`, 'success');
+      } catch (err) { toast(err.message, 'error'); }
+    });
     // ---------- AI 번역 ----------
     const ai = el.querySelector('[data-ai]');
     ai.querySelector('[data-ai-save]').addEventListener('click', async (e) => {
