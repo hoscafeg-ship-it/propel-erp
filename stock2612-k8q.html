@@ -206,6 +206,7 @@ details.newloc-box summary { color: var(--info); font-weight: 600; cursor: point
 .sheet.help .hnum.wide { flex-basis: auto; width: auto; padding: 0 8px; border-radius: 13px; font-size: 12px; }
 .loc-grid.rows3 { grid-template-columns: repeat(3, 1fr); }
 .danger-card { border-color: #F2C4C4; }
+.neg-note { color: var(--danger); font-size: 12px; font-weight: 600; margin-left: 4px; }
 </style>
 </head>
 <body>
@@ -793,11 +794,11 @@ function openSheet(key) {
             <div class="stepper"><button data-d="-1" aria-label="빼기">−</button><input class="input" id="qty" type="number" inputmode="numeric" min="0" placeholder="0" value="${esc(qtyVal)}"><button data-d="1" aria-label="더하기">+</button></div>
             <p class="fix-preview">${esc(st)} <b>${fmt(curSt)}</b> → <b class="${after < 0 ? 'neg' : ''}">${fmt(after)}</b>개</p>
             <label class="field"><span>사유 (승인하는 사람이 봅니다)</span><input class="input" id="memo" placeholder="예: 박스 안에 2개 더 있었음" maxlength="40" value="${esc(memoVal)}"></label>
-            <div class="btn-row"><button class="btn" data-fixcancel>취소</button><button class="btn primary" data-fixsend>${owner && owner !== S.counter ? '승인 요청 보내기' : '수정 반영'}</button></div></div>`
+            <div class="btn-row"><button class="btn" data-fixcancel>취소</button><button class="btn primary" data-fixsend ${after < 0 ? 'disabled' : ''}>${owner && owner !== S.counter ? '승인 요청 보내기' : '수정 반영'}</button></div></div>`
           : `<p class="muted" style="margin:10px 2px">완료된 제품입니다. 수량이 다르면 <b>수정</b>을 눌러 추가·빼기·완전 수정을 고르세요.${owner && owner !== S.counter ? ` ${esc(owner)} 님이 승인해야 반영됩니다.` : ''}</p>
         <div class="btn-row"><button class="btn" data-close>닫기</button><button class="btn warn" data-edit>수정</button></div>`}${log(false)}</div>`;
       const inp = bg.querySelector('#qty');
-      if (inp) { inp.addEventListener('input', () => { qtyVal = inp.value; const pv = bg.querySelector('.fix-preview'); const c = byStatus(mineOf(st)).합계; const n = parseInt(qtyVal, 10) || 0; const a = fixOp === 'add' ? c + n : fixOp === 'sub' ? c - n : n; pv.innerHTML = `${esc(st)} <b>${fmt(c)}</b> → <b class="${a < 0 ? 'neg' : ''}">${fmt(a)}</b>개`; }); bg.querySelector('#memo').addEventListener('input', (ev) => { memoVal = ev.target.value; }); }
+      if (inp) { inp.addEventListener('input', () => { qtyVal = inp.value; const pv = bg.querySelector('.fix-preview'); const c = byStatus(mineOf(st)).합계; const n = parseInt(qtyVal, 10) || 0; const a = fixOp === 'add' ? c + n : fixOp === 'sub' ? c - n : n; pv.innerHTML = `${esc(st)} <b>${fmt(c)}</b> → <b class="${a < 0 ? 'neg' : ''}">${fmt(a)}</b>개${a < 0 ? ' <span class="neg-note">지금보다 많이 뺄 수 없어요</span>' : ''}`; const sb = bg.querySelector('[data-fixsend]'); if (sb) sb.disabled = a < 0; }); bg.querySelector('#memo').addEventListener('input', (ev) => { memoVal = ev.target.value; }); }
       return;
     }
     if (others.length && !mineHere && !takeover) {
